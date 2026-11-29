@@ -274,12 +274,9 @@ export class VesselsController {
   @RequirePlatformAdmin()
   @ApiOperation({
     summary: 'Re-enqueue the snapshot of a vessel (super_admin)',
-    // The kit appends its generic platform-admin sentence below this one;
-    // its "API keys get 403" holds only on routes that accept API keys.
+    // The kit appends the platform-admin sentence (API keys: 401 INVALID_API_KEY).
     description:
-      'Enqueues one fleet.vessel.upserted.v1 with the current data; the relay publishes it asynchronously. ' +
-      'Access tokens only: no fleet route accepts API keys, so a request with X-API-Key gets ' +
-      '401 INVALID_API_KEY before the administrator check (the note below applies to API keys only on routes that accept them).',
+      'Enqueues one fleet.vessel.upserted.v1 with the current data; the relay publishes it asynchronously.',
   })
   @ApiAcceptedResponse({ type: RepublishResultDto })
   async republish(

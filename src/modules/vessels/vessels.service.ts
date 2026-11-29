@@ -220,8 +220,7 @@ export class VesselsService {
     this.notifier.committed('vessel_change', 1);
     await this.record(
       'vessel.create',
-      id,
-      owner.orgId,
+      { id, name: body.name, orgId: owner.orgId },
       { mmsi: body.mmsi },
       principal,
       request,
@@ -247,14 +246,7 @@ export class VesselsService {
     const vessel = await this.change(id, principal, body, (db) =>
       this.repository.update(db, id, changes),
     );
-    await this.record(
-      'vessel.update',
-      id,
-      vessel.orgId,
-      { fields },
-      principal,
-      request,
-    );
+    await this.record('vessel.update', vessel, { fields }, principal, request);
     return this.get({ id }, principal);
   }
 
@@ -271,8 +263,7 @@ export class VesselsService {
     });
     await this.record(
       'vessel.dimensions.update',
-      id,
-      vessel.orgId,
+      vessel,
       {},
       principal,
       request,
@@ -293,8 +284,7 @@ export class VesselsService {
     });
     await this.record(
       'vessel.engines.update',
-      id,
-      vessel.orgId,
+      vessel,
       { engines: assignments.length },
       principal,
       request,
@@ -315,8 +305,7 @@ export class VesselsService {
     });
     await this.record(
       'vessel.ports.update',
-      id,
-      vessel.orgId,
+      vessel,
       { ports: portIds.length },
       principal,
       request,
@@ -342,8 +331,7 @@ export class VesselsService {
       await this.storage.deleteQuietly(deleted.photoKey);
     await this.record(
       'vessel.delete',
-      id,
-      deleted.orgId,
+      deleted,
       { mmsi: deleted.mmsi },
       principal,
       request,
@@ -366,14 +354,7 @@ export class VesselsService {
       return locked;
     });
     this.notifier.committed('republish', 1);
-    await this.record(
-      'vessel.republish',
-      id,
-      vessel.orgId,
-      {},
-      principal,
-      request,
-    );
+    await this.record('vessel.republish', vessel, {}, principal, request);
     return 1;
   }
 
@@ -491,16 +472,31 @@ export class VesselsService {
       : this.storage.presignedUrl(vessel.photoKey);
   }
 
+  /**
+   * Audits a vessel change with the vessel's name as it was in the change's
+   * transaction (`labels.targetLabel`, kit 0.3.1), so the audit log keeps it
+   * across a later rename or the deletion.
+   */
   private async record(
     action: string,
-    vesselId: string,
-    orgId: string | null,
+    vessel: {
+      readonly id: string;
+      readonly name: string;
+      readonly orgId: string | null;
+    },
     meta: Readonly<Record<string, unknown>>,
     principal: Principal,
     request: AuditRequest | undefined,
   ): Promise<void> {
     await this.audit.record(
-      { action, targetType: 'vessel', targetId: vesselId, orgId, meta },
+      {
+        action,
+        targetType: 'vessel',
+        targetId: vessel.id,
+        orgId: vessel.orgId,
+        meta,
+        labels: { targetLabel: vessel.name },
+      },
       principal,
       request,
     );

@@ -85,6 +85,7 @@ export class VesselPhotosService {
       });
     }
     let previous: string | null;
+    let name = current.vessel.name;
     try {
       previous = await inTransaction(this.pool, async (transaction) => {
         const vessel = await lockOwnedVessel(
@@ -95,6 +96,7 @@ export class VesselPhotosService {
         );
         await this.repository.update(transaction.db, id, { photoKey: key });
         await this.snapshots.enqueueUpserts(transaction, [id]);
+        name = vessel.name;
         return vessel.photoKey;
       });
     } catch (error) {
@@ -110,6 +112,7 @@ export class VesselPhotosService {
         targetType: 'vessel',
         targetId: id,
         meta: { mediaType, bytes: bytes.length },
+        labels: { targetLabel: name },
       },
       principal,
       request,
@@ -123,18 +126,21 @@ export class VesselPhotosService {
     principal: Principal,
     request?: AuditRequest,
   ): Promise<void> {
-    const key = await inTransaction(this.pool, async (transaction) => {
-      const vessel = await lockOwnedVessel(
-        this.repository,
-        transaction.db,
-        id,
-        principal,
-      );
-      if (vessel.photoKey === null) throw new PhotoNotFoundError(id);
-      await this.repository.update(transaction.db, id, { photoKey: null });
-      await this.snapshots.enqueueUpserts(transaction, [id]);
-      return vessel.photoKey;
-    });
+    const { key, name } = await inTransaction(
+      this.pool,
+      async (transaction) => {
+        const vessel = await lockOwnedVessel(
+          this.repository,
+          transaction.db,
+          id,
+          principal,
+        );
+        if (vessel.photoKey === null) throw new PhotoNotFoundError(id);
+        await this.repository.update(transaction.db, id, { photoKey: null });
+        await this.snapshots.enqueueUpserts(transaction, [id]);
+        return { key: vessel.photoKey, name: vessel.name };
+      },
+    );
     this.notifier.committed('vessel_change', 1);
     const deleted = await this.storage.deleteQuietly(key);
     this.metrics.photoOperation('delete', deleted ? 'deleted' : 'failed');
@@ -144,6 +150,7 @@ export class VesselPhotosService {
         targetType: 'vessel',
         targetId: id,
         meta: {},
+        labels: { targetLabel: name },
       },
       principal,
       request,

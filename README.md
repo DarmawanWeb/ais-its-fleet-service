@@ -50,7 +50,10 @@ the central repository ([`ais-its-platform`](https://github.com/DarmawanWeb/ais-
 - **Snapshot publication** — `VesselSnapshotV1` on `fleet.vessel.v1.<vesselId>` for every vessel
   change and for every vessel affected by a reference-data change; tombstones on delete;
   republication on demand and on boot.
-- **Audit** — `audit.recorded.v1` for every write (`vessel.create`, `fuel.update`, …).
+- **Audit** — `audit.recorded.v1` for every write (`vessel.create`, `fuel.update`, …), with the
+  target's name as the change left it in `labels.targetLabel` (vessel, engine, fuel, port, vessel
+  type or fuel formula name; the deleted row's name for a delete), so the central audit log keeps
+  the name across later renames and deletions.
 
 Not here: AIS positions (ais-pipeline), fuel readings (telemetry), CII/SEEMP computations (emission —
 it consumes the snapshots), users and organizations (auth).
@@ -121,7 +124,10 @@ optional boot republish and the bucket check in `onApplicationBootstrap` → the
 migrations are read from the package (`MIGRATIONS_DIR` of `src/service.ts`), whatever the working
 directory. On `SIGTERM` readiness turns `503`, the relay finishes its pass (during a NATS outage
 within one 10 s request timeout), NATS drains and the pool closes; `SHUTDOWN_TIMEOUT_MS` bounds the
-whole stop (see [known limitations](#known-limitations) for a NATS server that does not answer).
+whole stop. The drain is bounded too (kit 0.3.1: 5 s, at most what is left of the shutdown budget
+less 1 s): against a NATS server that accepts the connection but never answers, the stop logs
+`NATS drain did not finish within … ms (server not answering)` and exits `0`; unpublished rows stay
+in `fleet.outbox` and the next start publishes them.
 `pnpm openapi` builds the app without opening any connection.
 
 ## Data model
@@ -323,7 +329,7 @@ Clients on contracts ≥ 0.4 can run `validateFuelFormula` locally instead.
 | Status | Code                                                                                                                                                                         | When                                                                                                                                                                                                                                                                                                                                                                                             |
 | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 400    | `VALIDATION_FAILED`                                                                                                                                                          | DTO validation (`errors[]` with `field`, one entry per failed constraint), `null` for a required member, `page` > 1 000 000, unknown referenced ids (`typeId`, `engines.0.engineId`, `portIds.1`), engine role/kind mismatch, unsafe formula, `referenceIds` outside the catalog, a malformed `mmsi` list, `sort` or `order`, malformed `:id` / `:mmsi` (not exactly nine digits) / registry key |
-| 401    | `UNAUTHORIZED`, `INVALID_API_KEY`                                                                                                                                            | missing or invalid access token; `INVALID_API_KEY` for an `X-API-Key` header: no fleet route accepts API keys, `POST /vessels/:id/republish` included (the kit's generic sentence in its OpenAPI description, "API keys get 403", holds only on routes that accept them)                                                                                                                         |
+| 401    | `UNAUTHORIZED`, `INVALID_API_KEY`                                                                                                                                            | missing or invalid access token; `INVALID_API_KEY` for an `X-API-Key` header: no fleet route accepts API keys, `POST /vessels/:id/republish` included                                                                                                                                                                                                                                            |
 | 403    | `FORBIDDEN`                                                                                                                                                                  | missing permission, or the vessel/organization belongs to another tenant                                                                                                                                                                                                                                                                                                                         |
 | 403    | `ORGANIZATION_REQUIRED`                                                                                                                                                      | creating a vessel without an active organization                                                                                                                                                                                                                                                                                                                                                 |
 | 403    | `PLATFORM_ADMIN_REQUIRED`                                                                                                                                                    | `orgId`/`legacyId` on writes; every user but a platform administrator on `POST /vessels/:id/republish` (`@RequirePlatformAdmin()`; API keys are refused before, `401 INVALID_API_KEY`)                                                                                                                                                                                                           |
@@ -387,39 +393,41 @@ Validated with zod at boot ([`src/config.ts`](src/config.ts)); the service refus
 invalid values and prints every problem. [`.env.example`](.env.example) lists every variable (a unit
 test keeps it complete).
 
-| Variable                                              | Default                                                | Notes                                                                      |
-| ----------------------------------------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------- |
-| `NODE_ENV`                                            | `development`                                          | `development` \| `test` \| `production`                                    |
-| `SERVICE_NAME` / `SERVICE_VERSION`                    | `fleet` / package.json version                         | logs, metrics, event `source`, audit subject                               |
-| `HOST` / `PORT`                                       | `0.0.0.0` / `3002`                                     |                                                                            |
-| `LOG_LEVEL` / `LOG_PRETTY`                            | `info` / `true` in dev                                 | pino                                                                       |
-| `SHUTDOWN_TIMEOUT_MS`                                 | `30000`                                                | graceful shutdown deadline                                                 |
-| `DATABASE_URL`                                        | `postgres://fleet_svc:fleet_svc@localhost:5432/aisits` |                                                                            |
-| `DATABASE_SCHEMA`                                     | `fleet`                                                | `search_path=fleet,public`                                                 |
-| `DATABASE_POOL_MAX` / `DATABASE_STATEMENT_TIMEOUT_MS` | `10` / `30000`                                         |                                                                            |
-| `DB_MIGRATE_ON_BOOT`                                  | `true`                                                 | also `pnpm migrate`                                                        |
-| `NATS_URL`                                            | `nats://localhost:4222`                                | comma separated list allowed                                               |
-| `NATS_DURABLE_PREFIX`                                 | empty                                                  | the service has no durable consumers                                       |
-| `REDIS_URL`                                           | `redis://localhost:6379`                               | common schema only (Valkey is not used)                                    |
-| `AUTH_JWKS_URL`                                       | `http://localhost:3001/.well-known/jwks.json`          | access tokens verified locally                                             |
-| `AUTH_ISSUER` / `AUTH_AUDIENCE`                       | `ais-its-auth` / `ais-its-api`                         |                                                                            |
-| `AUTH_INTERNAL_URL`                                   | `http://localhost:3001`                                | API-key introspection (no API-key routes here)                             |
-| `INTERNAL_TOKEN`                                      | `dev-internal-token-change-me`                         | refused in production                                                      |
-| `CORS_ORIGINS`                                        | `http://localhost:5173,http://localhost:8000`          |                                                                            |
-| `PUBLIC_BASE_URL`                                     | `http://localhost:8000`                                |                                                                            |
-| `TRUSTED_PROXIES`                                     | `loopback,linklocal,uniquelocal`                       | production: the gateway's address or CIDR only (warning at boot otherwise) |
-| `OTEL_EXPORTER_OTLP_ENDPOINT`                         | unset                                                  | OTLP/HTTP traces (no metrics) when set; `OTEL_TRACES_SAMPLER*` honoured    |
-| `S3_ENDPOINT`                                         | `http://localhost:9000`                                | S3 API used by the service                                                 |
-| `S3_REGION`                                           | `us-east-1`                                            |                                                                            |
-| `S3_ACCESS_KEY` / `S3_SECRET_KEY`                     | `aisits-dev` / `aisits-dev-secret`                     | compose RustFS credentials; refused in production                          |
-| `S3_BUCKET_PHOTOS`                                    | `vessel-photos`                                        | created at startup when missing                                            |
-| `S3_FORCE_PATH_STYLE`                                 | `true`                                                 | required by RustFS/MinIO                                                   |
-| `S3_PUBLIC_ENDPOINT`                                  | = `S3_ENDPOINT`                                        | host of the presigned URLs browsers fetch (gateway/CDN in front of S3)     |
-| `FLEET_REPUBLISH_ON_BOOT`                             | `false`                                                | re-enqueue every vessel snapshot at startup                                |
-| `OUTBOX_POLL_INTERVAL_MS`                             | `500`                                                  | idle polling interval of the kit's relay (commits wake it at once)         |
-| `OUTBOX_BATCH_SIZE`                                   | `100`                                                  | due rows claimed per relay pass; all their vessels are published at once   |
-| `OUTBOX_MAX_BACKOFF_MS`                               | `60000`                                                | cap of the per-row retry backoff (from 1 s, equal jitter)                  |
-| `OUTBOX_RETENTION_HOURS`                              | `24`                                                   | published rows kept in `fleet.outbox`                                      |
+| Variable                                              | Default                                                | Notes                                                                                                                                                                                                             |
+| ----------------------------------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NODE_ENV`                                            | `development`                                          | `development` \| `test` \| `production`                                                                                                                                                                           |
+| `SERVICE_NAME` / `SERVICE_VERSION`                    | `fleet` / package.json version                         | logs, metrics, event `source`, audit subject                                                                                                                                                                      |
+| `HOST` / `PORT`                                       | `0.0.0.0` / `3002`                                     |                                                                                                                                                                                                                   |
+| `LOG_LEVEL` / `LOG_PRETTY`                            | `info` / `true` in dev                                 | pino                                                                                                                                                                                                              |
+| `SHUTDOWN_TIMEOUT_MS`                                 | `30000`                                                | graceful shutdown deadline                                                                                                                                                                                        |
+| `DATABASE_URL`                                        | `postgres://fleet_svc:fleet_svc@localhost:5432/aisits` |                                                                                                                                                                                                                   |
+| `DATABASE_SCHEMA`                                     | `fleet`                                                | `search_path=fleet,public`                                                                                                                                                                                        |
+| `DATABASE_POOL_MAX` / `DATABASE_STATEMENT_TIMEOUT_MS` | `10` / `30000`                                         |                                                                                                                                                                                                                   |
+| `DB_MIGRATE_ON_BOOT`                                  | `true`                                                 | also `pnpm migrate`                                                                                                                                                                                               |
+| `NATS_URL`                                            | `nats://localhost:4222`                                | comma separated list allowed                                                                                                                                                                                      |
+| `NATS_USER` / `NATS_PASSWORD`                         | unset                                                  | NATS credentials (secret; or `NATS_TOKEN`, `NATS_CREDS_FILE`, `NATS_NKEY_SEED`; kit 0.3.2); production: required (warning at connect otherwise, unless `NATS_ALLOW_ANONYMOUS=true` for a bus protected otherwise) |
+| `NATS_TLS_CA_FILE`                                    | unset                                                  | CA bundle of the NATS server certificate (`tls://` URLs with a private CA)                                                                                                                                        |
+| `NATS_DURABLE_PREFIX`                                 | empty                                                  | the service has no durable consumers                                                                                                                                                                              |
+| `REDIS_URL`                                           | `redis://localhost:6379`                               | common schema only (Valkey is not used)                                                                                                                                                                           |
+| `AUTH_JWKS_URL`                                       | `http://localhost:3001/.well-known/jwks.json`          | access tokens verified locally                                                                                                                                                                                    |
+| `AUTH_ISSUER` / `AUTH_AUDIENCE`                       | `ais-its-auth` / `ais-its-api`                         |                                                                                                                                                                                                                   |
+| `AUTH_INTERNAL_URL`                                   | `http://localhost:3001`                                | API-key introspection (no API-key routes here)                                                                                                                                                                    |
+| `INTERNAL_TOKEN`                                      | `dev-internal-token-change-me`                         | refused in production                                                                                                                                                                                             |
+| `CORS_ORIGINS`                                        | `http://localhost:5173,http://localhost:8000`          |                                                                                                                                                                                                                   |
+| `PUBLIC_BASE_URL`                                     | `http://localhost:8000`                                |                                                                                                                                                                                                                   |
+| `TRUSTED_PROXIES`                                     | `loopback,linklocal,uniquelocal`                       | production: the gateway's address or CIDR only (warning at boot otherwise)                                                                                                                                        |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`                         | unset                                                  | OTLP/HTTP traces (no metrics) when set; `OTEL_TRACES_SAMPLER*` honoured                                                                                                                                           |
+| `S3_ENDPOINT`                                         | `http://localhost:9000`                                | S3 API used by the service                                                                                                                                                                                        |
+| `S3_REGION`                                           | `us-east-1`                                            |                                                                                                                                                                                                                   |
+| `S3_ACCESS_KEY` / `S3_SECRET_KEY`                     | `aisits-dev` / `aisits-dev-secret`                     | compose RustFS credentials; refused in production                                                                                                                                                                 |
+| `S3_BUCKET_PHOTOS`                                    | `vessel-photos`                                        | created at startup when missing                                                                                                                                                                                   |
+| `S3_FORCE_PATH_STYLE`                                 | `true`                                                 | required by RustFS/MinIO                                                                                                                                                                                          |
+| `S3_PUBLIC_ENDPOINT`                                  | = `S3_ENDPOINT`                                        | host of the presigned URLs browsers fetch (gateway/CDN in front of S3)                                                                                                                                            |
+| `FLEET_REPUBLISH_ON_BOOT`                             | `false`                                                | re-enqueue every vessel snapshot at startup                                                                                                                                                                       |
+| `OUTBOX_POLL_INTERVAL_MS`                             | `500`                                                  | idle polling interval of the kit's relay (commits wake it at once)                                                                                                                                                |
+| `OUTBOX_BATCH_SIZE`                                   | `100`                                                  | due rows claimed per relay pass; all their vessels are published at once                                                                                                                                          |
+| `OUTBOX_MAX_BACKOFF_MS`                               | `60000`                                                | cap of the per-row retry backoff (from 1 s, equal jitter)                                                                                                                                                         |
+| `OUTBOX_RETENTION_HOURS`                              | `24`                                                   | published rows kept in `fleet.outbox`                                                                                                                                                                             |
 
 ## Local development
 
@@ -602,13 +610,8 @@ on read.
   connection stays idle in transaction for up to one 10 s JetStream request timeout per pass (all
   claimed vessels are published at once, whatever `OUTBOX_BATCH_SIZE`). The lock is what keeps a
   vessel's snapshots in order across replicas without a lease protocol.
-- **Stop while NATS does not answer** — the kit's NATS drain has no deadline of its own: when the
-  server accepts the connection but never answers (seen with a paused container), `SIGTERM` ends
-  with the `SHUTDOWN_TIMEOUT_MS` forced exit (`Graceful shutdown exceeded …`, exit code 1) although
-  the relay's pass ends within one request timeout. Unpublished rows stay in `fleet.outbox`; the
-  next start publishes them.
 - **Reference ids follow the shipped catalog** — `referenceIds` are validated against the
-  methodology catalog of the installed contracts (0.4.0: 149 references); an id catalogued later is
+  methodology catalog of the installed contracts (0.4.1: 164 references); an id catalogued later is
   refused until the service is upgraded.
 - **Not served here** — last-seen positions and CII grades of the vessel list (`include=lastSeen,
 ciiGrade` was proposed): fleet keeps master data and owns neither, and spec §6 forbids reading
@@ -664,3 +667,8 @@ Conventional commits (commitlint + Husky). Migrations are forward-only: add
 `migrations/NNNN_<change>.sql` and mirror it in `src/db/schema.ts` (the schema mirror test fails
 otherwise). Regenerate `openapi.json` with
 `pnpm openapi` when routes or DTOs change. See [CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+Private License ([LICENSE](LICENSE)); `package.json` declares `UNLICENSED`. Use and modification
+are restricted to authorized users only.

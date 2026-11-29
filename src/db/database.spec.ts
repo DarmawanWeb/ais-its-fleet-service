@@ -1,5 +1,7 @@
 import type { Pool } from '@darmawanweb/ais-its-nest/db';
-import { describe, expect, it } from 'vitest';
+import { Logger } from '@nestjs/common';
+import { DrizzleQueryError } from 'drizzle-orm/errors';
+import { describe, expect, it, vi } from 'vitest';
 
 import { inTransaction, TRANSACTION_RETRIES } from './database.js';
 
@@ -66,5 +68,45 @@ describe('inTransaction', () => {
       }),
     ).rejects.toThrow('Failed query');
     expect(attempts).toBe(1);
+  });
+
+  it('logs each re-run with its SQLSTATE and without the bound values', async () => {
+    const warn = vi
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+    const { pool } = recordingPool();
+    let attempts = 0;
+    await inTransaction(pool, () => {
+      attempts += 1;
+      return attempts === 1
+        ? Promise.reject(
+            new DrizzleQueryError(
+              'update "fleet"."vessels" set "name" = $1 where "id" = $2',
+              ['KM Rahasia', 'secret-vessel-id'],
+              Object.assign(new Error('deadlock detected'), {
+                code: '40P01',
+                severity: 'ERROR',
+                detail: 'Process 1 waits for ShareLock on transaction 2',
+              }),
+            ),
+          )
+        : Promise.resolve('committed');
+    });
+    expect(warn).toHaveBeenCalledTimes(1);
+    const [entry] = warn.mock.calls[0] as [
+      { msg: string; err: Error; sqlState: string; retry: number },
+    ];
+    expect(entry).toMatchObject({
+      sqlState: '40P01',
+      retry: 1,
+      retries: TRANSACTION_RETRIES,
+    });
+    expect(entry.msg).toContain('40P01');
+    expect(entry.err.message).not.toContain('secret-vessel-id');
+    expect(entry.err.message).not.toContain('KM Rahasia');
+    expect(JSON.stringify(Object.entries(entry.err))).not.toContain(
+      'KM Rahasia',
+    );
+    warn.mockRestore();
   });
 });

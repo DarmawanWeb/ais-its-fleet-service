@@ -6,6 +6,48 @@ All notable changes to `ais-its-fleet-service` are documented in this file. The 
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-11-29
+
+Patch release: `@darmawanweb/ais-its-contracts` 0.4.1 and `@darmawanweb/ais-its-nest` 0.3.1 (kit
+UPGRADING 0.3.0 -> 0.3.1). No migration, no API change; 0.2.0 and 0.2.1 replicas can run side by
+side.
+
+### Added
+
+- `LICENSE` (Private License, as the other AIS Maritime Intelligence repositories) and a
+  _License_ section in the README.
+
+### Changed
+
+- Dependencies: contracts `^0.4.1`, kit `^0.3.1` (the lockfile moves both; one copy of contracts).
+- NATS credentials (kit `^0.3.2` with contracts `^0.4.2`, kit UPGRADING 0.3.1 -> 0.3.2; one copy
+  of each in the lockfile): `NATS_USER` + `NATS_PASSWORD`, `NATS_TOKEN`, `NATS_CREDS_FILE` or
+  `NATS_NKEY_SEED`, and `NATS_TLS_CA_FILE` for a private CA (README _Configuration_,
+  `.env.example`). The startup line names the method; a production instance without credentials
+  logs a warning at connect (`NATS_ALLOW_ANONYMOUS=true` for a bus protected otherwise). No code
+  change.
+- `Dockerfile`: the `node:24-alpine` base image is pinned by digest (Dependabot's `docker`
+  updates move it).
+- Audit records name their target as the change left it: `labels.targetLabel` (contracts 0.4.1)
+  carries the vessel name (`vessel.*`, also `vessel.photo.update` / `vessel.photo.delete`, the
+  deleted row's name for `vessel.delete`) and the engine, fuel, port, vessel type and fuel formula
+  names of their records, so the central audit log keeps them across later renames and deletions.
+  `meta` is unchanged.
+- Transaction re-runs (deadlock `40P01`, serialization failure `40001`) are logged from the kit's
+  `onRetry` with the SQLSTATE, the retry number and the sanitized error (no bound values), instead
+  of from the pause function; the pause is the kit's default 10–50 ms.
+- `openapi.json` regenerated: `POST /vessels/:id/republish` carries the kit's platform-admin
+  sentence, which now says that API keys get `401 INVALID_API_KEY`; the counter-sentence of 0.2.0
+  ("the note below applies to API keys only on routes that accept them") is gone, in the
+  description and in the README errors table.
+
+### Fixed
+
+- `SIGTERM` while the NATS server accepts the connection but never answers ends within
+  `SHUTDOWN_TIMEOUT_MS` with exit code `0` and the warning `NATS drain did not finish within … ms`
+  (kit K3, reported by fleet); the README known limitation "Stop while NATS does not answer" is
+  removed.
+
 ## [0.2.0] - 2026-11-23
 
 Upgrade to `@darmawanweb/ais-its-contracts` 0.4.0 and `@darmawanweb/ais-its-nest` 0.3.0: the
@@ -177,6 +219,7 @@ Found in review before the first release:
 - `src/db/schema.ts` did not declare most indexes, the CHECK constraints and the constraint names of
   the migration; it now mirrors them all and an integration test compares both.
 
-[Unreleased]: https://github.com/DarmawanWeb/ais-its-fleet-service/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/DarmawanWeb/ais-its-fleet-service/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/DarmawanWeb/ais-its-fleet-service/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/DarmawanWeb/ais-its-fleet-service/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/DarmawanWeb/ais-its-fleet-service/releases/tag/v0.1.0

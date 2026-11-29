@@ -747,7 +747,7 @@
     },
     "/api/v2/vessels/{id}/republish": {
       "post": {
-        "description": "Enqueues one fleet.vessel.upserted.v1 with the current data; the relay publishes it asynchronously. Access tokens only: no fleet route accepts API keys, so a request with X-API-Key gets 401 INVALID_API_KEY before the administrator check (the note below applies to API keys only on routes that accept them).\n\nRequires a platform administrator (super_admin); other users and API keys get 403 PLATFORM_ADMIN_REQUIRED.",
+        "description": "Enqueues one fleet.vessel.upserted.v1 with the current data; the relay publishes it asynchronously.\n\nRequires a platform administrator (super_admin); other users get 403 PLATFORM_ADMIN_REQUIRED, and API keys are not accepted on this route (401 INVALID_API_KEY).",
         "operationId": "VesselsController_republish",
         "parameters": [
           {
@@ -2332,7 +2332,7 @@
   "info": {
     "title": "AIS Maritime Intelligence — AIS ITS Fleet Service",
     "description": "Vessel master data and reference data (vessel types, fuels, engines, fuel formulas, ports, registry); publishes VesselSnapshotV1 to the FLEET stream",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "contact": {}
   },
   "tags": [
