@@ -1,16 +1,19 @@
 import { randomUUID } from 'node:crypto';
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AuditService } from '@darmawanweb/ais-its-nest/audit';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { SAMPLE_DIMENSIONS } from './fixtures/sample-vessel.js';
 import {
   bodyOf,
+  createReference,
   createReferenceSet,
   createVessel,
   fieldsOf,
   problemOf,
   type ReferenceSet,
   uniqueMmsi,
+  uniquePortCode,
   vesselBody,
 } from './support/fleet-fixtures.js';
 import {
@@ -120,6 +123,75 @@ describe('vessels: CRUD, validation and tenancy', () => {
       200,
     );
     expect(byMmsi.id).toBe(created.id);
+  });
+
+  it('audits vessel and reference changes with the target name of the change (labels.targetLabel)', async () => {
+    const audit = service.app.get(AuditService);
+    const record = vi.spyOn(audit, 'record');
+    const labelsOf = (action: string) =>
+      record.mock.calls
+        .map(([entry]) => entry)
+        .filter((entry) => entry.action === action)
+        .map((entry) => entry.labels);
+    try {
+      const vessel = await createVessel(
+        service,
+        orgA.fleetManager,
+        references,
+        {
+          name: 'KM Label Awal',
+        },
+      );
+      bodyOf(
+        await service.request(
+          orgA.fleetManager,
+          'PATCH',
+          `/api/v2/vessels/${vessel.id}`,
+          { name: 'KM Label Baru' },
+        ),
+        200,
+      );
+      const deleted = await service.request(
+        orgA.fleetManager,
+        'DELETE',
+        `/api/v2/vessels/${vessel.id}`,
+      );
+      expect(deleted.statusCode, deleted.body).toBe(204);
+      const port = await createReference(service, '/api/v2/ports', {
+        name: 'Port label (before)',
+        code: uniquePortCode(),
+        location: { type: 'Point', coordinates: [115.5, -8.5] },
+      });
+      bodyOf(
+        await service.request(
+          SUPER_ADMIN,
+          'PATCH',
+          `/api/v2/ports/${port.id}`,
+          {
+            name: 'Port label (after)',
+          },
+        ),
+        200,
+      );
+      expect(labelsOf('vessel.create')).toEqual([
+        { targetLabel: 'KM Label Awal' },
+      ]);
+      // The name as the change left it; the delete names the deleted row.
+      expect(labelsOf('vessel.update')).toEqual([
+        { targetLabel: 'KM Label Baru' },
+      ]);
+      expect(labelsOf('vessel.delete')).toEqual([
+        { targetLabel: 'KM Label Baru' },
+      ]);
+      expect(labelsOf('port.create')).toEqual([
+        { targetLabel: 'Port label (before)' },
+      ]);
+      expect(labelsOf('port.update')).toEqual([
+        { targetLabel: 'Port label (after)' },
+      ]);
+    } finally {
+      record.mockRestore();
+    }
   });
 
   it('refuses invalid payloads with 400 VALIDATION_FAILED and the offending fields', async () => {

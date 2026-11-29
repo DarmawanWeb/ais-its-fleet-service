@@ -739,6 +739,31 @@ describe('reference data: vessel types, fuels, engines, fuel formulas, ports', (
       bodyOf(await validate(org.viewer, { formula: '1+'.repeat(300) }), 200)
         .problem,
     ).toMatchObject({ code: 'FORMULA_TOO_LONG', position: 500, token: null });
+
+    // Checked as POST/PATCH store it: trimmed first (505 characters, 15
+    // once trimmed, are stored), positions in the text as sent.
+    const padded = `speedKnot * 0.5${' '.repeat(490)}`;
+    expect(
+      bodyOf(await validate(org.viewer, { formula: padded }), 200),
+    ).toEqual({ valid: true, problem: null });
+    const stored = await createReference(service, '/api/v2/fuel-formulas', {
+      name: 'Padded past the grammar limit',
+      mainEngineFormula: padded,
+      auxiliaryEngineFormula: `\n${padded}`,
+    });
+    expect(stored).toMatchObject({
+      mainEngineFormula: 'speedKnot * 0.5',
+      auxiliaryEngineFormula: 'speedKnot * 0.5',
+    });
+    const shifted = bodyOf<{
+      problem: { code: string; message: string; position: number } | null;
+    }>(await validate(org.viewer, { formula: '  2 * speed\n' }), 200).problem;
+    expect(shifted).toMatchObject({
+      code: 'UNKNOWN_IDENTIFIER',
+      position: 6,
+      token: 'speed',
+    });
+    expect(shifted?.message).toMatch(/ at position 6$/);
     expect(fieldsOf(problemOf(await validate(org.viewer, {}), 400))).toEqual([
       'formula',
     ]);

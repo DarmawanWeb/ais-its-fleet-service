@@ -50,7 +50,10 @@ the central repository ([`ais-its-platform`](https://github.com/DarmawanWeb/ais-
 - **Snapshot publication** — `VesselSnapshotV1` on `fleet.vessel.v1.<vesselId>` for every vessel
   change and for every vessel affected by a reference-data change; tombstones on delete;
   republication on demand and on boot.
-- **Audit** — `audit.recorded.v1` for every write (`vessel.create`, `fuel.update`, …).
+- **Audit** — `audit.recorded.v1` for every write (`vessel.create`, `fuel.update`, …), with the
+  target's name as the change left it in `labels.targetLabel` (vessel, engine, fuel, port, vessel
+  type or fuel formula name; the deleted row's name for a delete), so the central audit log keeps
+  the name across later renames and deletions.
 
 Not here: AIS positions (ais-pipeline), fuel readings (telemetry), CII/SEEMP computations (emission —
 it consumes the snapshots), users and organizations (auth).
@@ -59,7 +62,7 @@ it consumes the snapshots), users and organizations (auth).
 
 ```mermaid
 flowchart LR
-  web[Web app / API clients] -->|/api/v2/vessels, /vessel-types, /fuels,<br/>/engines, /fuel-formulas, /ports, /registry| gw[Traefik gateway]
+  web[Web app / API clients] -->|/api/v2/vessels, /vessel-types, /fuels,<br/>/engines, /fuel-formulas, /ports, /registry,<br/>/fleet| gw[Traefik gateway]
   gw --> http
   subgraph fleet[fleet service :3002]
     http[Controllers<br/>DTO validation, permissions] --> svc[Services<br/>tenancy, use cases]
@@ -119,9 +122,13 @@ Startup follows the kit's lifecycle rule: connect, migrate and ensure the `FLEET
 streams in `onModuleInit` → start the outbox relay (the kit's `OutboxRelay`, per-key mode), the
 optional boot republish and the bucket check in `onApplicationBootstrap` → the port opens. The
 migrations are read from the package (`MIGRATIONS_DIR` of `src/service.ts`), whatever the working
-directory. On `SIGTERM` readiness turns `503`, the relay
-finishes its pass, NATS drains and the pool closes. `pnpm openapi` builds the app without opening
-any connection.
+directory. On `SIGTERM` readiness turns `503`, the relay finishes its pass (during a NATS outage
+within one 10 s request timeout), NATS drains and the pool closes; `SHUTDOWN_TIMEOUT_MS` bounds the
+whole stop. The drain is bounded too (kit 0.3.1: 5 s, at most what is left of the shutdown budget
+less 1 s): against a NATS server that accepts the connection but never answers, the stop logs
+`NATS drain did not finish within … ms (server not answering)` and exits `0`; unpublished rows stay
+in `fleet.outbox` and the next start publishes them.
+`pnpm openapi` builds the app without opening any connection.
 
 ## Data model
 
@@ -195,7 +202,7 @@ committed [`openapi.json`](openapi.json).
 | PUT                   | `/vessels/:id/ports`                                                  | `vessel:write`, own org                                               | `[portId]` in order, unique, ≤ 50                                                                                                                                   |
 | POST                  | `/vessels/:id/photo`                                                  | `vessel:write`, own org                                               | multipart field `file`, ≤ 5 MB, JPEG/PNG/WebP by magic bytes → `201` detail                                                                                         |
 | DELETE                | `/vessels/:id/photo`                                                  | `vessel:write`, own org                                               | removes the S3 object                                                                                                                                               |
-| POST                  | `/vessels/:id/republish`                                              | `super_admin` (`@RequirePlatformAdmin()`, OpenAPI `x-required-roles`) | `202 { vesselId, enqueued }`; everybody else `403 PLATFORM_ADMIN_REQUIRED`                                                                                          |
+| POST                  | `/vessels/:id/republish`                                              | `super_admin` (`@RequirePlatformAdmin()`, OpenAPI `x-required-roles`) | `202 { vesselId, enqueued }`; other users `403 PLATFORM_ADMIN_REQUIRED`, an `X-API-Key` `401 INVALID_API_KEY` (no fleet route accepts API keys)                     |
 | GET                   | `/vessel-types`, `/vessel-types/:id`                                  | `vessel:read`                                                         | `?search&page&pageSize`                                                                                                                                             |
 | POST / PATCH / DELETE | `/vessel-types`, `/vessel-types/:id`                                  | `reference:write`                                                     | PATCH of an embedded member republishes every vessel of the type                                                                                                    |
 | GET                   | `/fuels`, `/fuels/:id`                                                | `vessel:read`                                                         |                                                                                                                                                                     |
@@ -209,7 +216,7 @@ committed [`openapi.json`](openapi.json).
 | POST / PATCH / DELETE | `/ports`, `/ports/:id`                                                | `reference:write`                                                     | snapshots carry port ids only: no republish                                                                                                                         |
 | GET                   | `/registry/search?q&match=auto\|prefix\|contains&page&pageSize`       | `vessel:read`                                                         | name, IMO and MMSI over indexes, see [registry search](#registry-search)                                                                                            |
 | GET                   | `/registry/:imoOrMmsi`                                                | `vessel:read`                                                         | 9 digits = MMSI, 7 digits or `IMO1234567` = IMO                                                                                                                     |
-| GET                   | `/fleet/methodology`                                                  | any signed-in user                                                    | methods implemented here (§17); the gateway does not route `/api/v2/fleet` yet (spec §12)                                                                           |
+| GET                   | `/fleet/methodology`                                                  | any signed-in user                                                    | methods implemented here (§17); routed by the gateway (`/api/v2/fleet` prefix, spec §12)                                                                            |
 | GET                   | `/health/live`, `/health/ready`, `/metrics`, `/docs`, `/openapi.json` | public (not routed by the gateway)                                    |                                                                                                                                                                     |
 
 Deleting a reference row still used by a vessel is `409 REFERENCE_IN_USE`. For principals with
@@ -304,7 +311,10 @@ the 0.1 tests and the corpus of emission's former verdicts as regression tests o
 grammar, so a formula stored before the upgrade still validates.
 
 `POST /fuel-formulas/validate { formula }` (`vessel:read`, at most 2 000 characters) lets an editor
-check a formula against the same grammar without storing anything: always `200`,
+check a formula against the same grammar without storing anything. It checks the formula as `POST` and
+`PATCH` store it — without surrounding whitespace, so the 500-character limit applies to the trimmed
+text — and reports positions in the text as sent (leading whitespace counted; the `400` of a write
+counts from the trimmed formula): always `200`,
 `{ valid: true, problem: null }` or `{ valid: false, problem: { code, message, position, token } }`
 with the first problem. `code` is stable for localized messages
 ([`src/domain/fuel-formula-problem.ts`](src/domain/fuel-formula-problem.ts)): `EMPTY_FORMULA`,
@@ -319,10 +329,10 @@ Clients on contracts ≥ 0.4 can run `validateFuelFormula` locally instead.
 | Status | Code                                                                                                                                                                         | When                                                                                                                                                                                                                                                                                                                                                                                             |
 | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 400    | `VALIDATION_FAILED`                                                                                                                                                          | DTO validation (`errors[]` with `field`, one entry per failed constraint), `null` for a required member, `page` > 1 000 000, unknown referenced ids (`typeId`, `engines.0.engineId`, `portIds.1`), engine role/kind mismatch, unsafe formula, `referenceIds` outside the catalog, a malformed `mmsi` list, `sort` or `order`, malformed `:id` / `:mmsi` (not exactly nine digits) / registry key |
-| 401    | `UNAUTHORIZED`                                                                                                                                                               | missing or invalid access token                                                                                                                                                                                                                                                                                                                                                                  |
+| 401    | `UNAUTHORIZED`, `INVALID_API_KEY`                                                                                                                                            | missing or invalid access token; `INVALID_API_KEY` for an `X-API-Key` header: no fleet route accepts API keys, `POST /vessels/:id/republish` included                                                                                                                                                                                                                                            |
 | 403    | `FORBIDDEN`                                                                                                                                                                  | missing permission, or the vessel/organization belongs to another tenant                                                                                                                                                                                                                                                                                                                         |
 | 403    | `ORGANIZATION_REQUIRED`                                                                                                                                                      | creating a vessel without an active organization                                                                                                                                                                                                                                                                                                                                                 |
-| 403    | `PLATFORM_ADMIN_REQUIRED`                                                                                                                                                    | `orgId`/`legacyId` on writes; every non-admin and API key on `POST /vessels/:id/republish` (`@RequirePlatformAdmin()`)                                                                                                                                                                                                                                                                           |
+| 403    | `PLATFORM_ADMIN_REQUIRED`                                                                                                                                                    | `orgId`/`legacyId` on writes; every user but a platform administrator on `POST /vessels/:id/republish` (`@RequirePlatformAdmin()`; API keys are refused before, `401 INVALID_API_KEY`)                                                                                                                                                                                                           |
 | 404    | `VESSEL_NOT_FOUND`, `VESSEL_TYPE_NOT_FOUND`, `FUEL_NOT_FOUND`, `ENGINE_NOT_FOUND`, `FUEL_FORMULA_NOT_FOUND`, `PORT_NOT_FOUND`, `REGISTRY_ENTRY_NOT_FOUND`, `PHOTO_NOT_FOUND` |                                                                                                                                                                                                                                                                                                                                                                                                  |
 | 409    | `MMSI_ALREADY_EXISTS`, `IMO_ALREADY_EXISTS`, `LEGACY_ID_ALREADY_EXISTS`, `CODE_ALREADY_EXISTS`, `REFERENCE_IN_USE`                                                           |                                                                                                                                                                                                                                                                                                                                                                                                  |
 | 413    | `PAYLOAD_TOO_LARGE`                                                                                                                                                          | photo over 5 MB                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -358,8 +368,9 @@ variables in [`src/modules/snapshots/outbox-options.ts`](src/modules/snapshots/o
 in **per-key** mode — `fleet.outbox` has `seq` and `next_attempt_at`, and the mode is explicit, so
 a table without them fails the start instead of falling back to the serial relay. Every replica
 relays: a pass claims up to `OUTBOX_BATCH_SIZE` due rows with `FOR UPDATE SKIP LOCKED` in `seq`
-order, publishes up to 64 vessels at once — the rows of one vessel one after the other, starting at
-its oldest pending row — and marks them in one `UPDATE`. A failed row gets `attempts + 1`, a
+order, publishes **all their vessels at once** (`publishConcurrency` = `OUTBOX_BATCH_SIZE`, as the
+0.1 relay did; the kit default is 64) — the rows of one vessel one after the other, starting at its
+oldest pending row — and marks them in one `UPDATE`. A failed row gets `attempts + 1`, a
 sanitized `last_error` and a `next_attempt_at` with equal-jitter exponential backoff (1 s · 2^(n−1),
 capped at `OUTBOX_MAX_BACKOFF_MS`; a cap below 1 s bounds every delay); **only its vessel waits**,
 the others keep flowing. A row that can never be published (payload no longer valid, subject
@@ -369,9 +380,12 @@ sharing a backlog of several rows per vessel are tested to deliver every vessel'
 `seq` order without gaps or duplicates (observed on core NATS, which sees every publication; the
 stream keeps only the latest per vessel), also while vessel writes race a reference cascade; a
 failing row is tested to hold back only its own key. The pass keeps its transaction (row locks on
-the claimed outbox rows only) open while it publishes: writers are never blocked, other replicas
-skip the rows, and the wait is bounded by the JetStream request timeout (10 s) — see
-[known limitations](#known-limitations).
+the claimed outbox rows only) open while it publishes: writers are never blocked and other replicas
+skip the rows. While NATS does not answer, a pass waits **one** JetStream request timeout (10 s):
+every claimed vessel is in flight at once and stops at its first failed row (tested with more
+vessels than the kit's default of 64, which would wait one timeout per group of 64 — 16 of them at
+`OUTBOX_BATCH_SIZE=1000`, beyond the `SHUTDOWN_TIMEOUT_MS` within which a stop lets the current
+pass finish) — see [known limitations](#known-limitations).
 
 ## Configuration
 
@@ -409,7 +423,7 @@ test keeps it complete).
 | `S3_PUBLIC_ENDPOINT`                                  | = `S3_ENDPOINT`                                        | host of the presigned URLs browsers fetch (gateway/CDN in front of S3)     |
 | `FLEET_REPUBLISH_ON_BOOT`                             | `false`                                                | re-enqueue every vessel snapshot at startup                                |
 | `OUTBOX_POLL_INTERVAL_MS`                             | `500`                                                  | idle polling interval of the kit's relay (commits wake it at once)         |
-| `OUTBOX_BATCH_SIZE`                                   | `100`                                                  | due rows claimed per relay pass                                            |
+| `OUTBOX_BATCH_SIZE`                                   | `100`                                                  | due rows claimed per relay pass; all their vessels are published at once   |
 | `OUTBOX_MAX_BACKOFF_MS`                               | `60000`                                                | cap of the per-row retry backoff (from 1 s, equal jitter)                  |
 | `OUTBOX_RETENTION_HOURS`                              | `24`                                                   | published rows kept in `fleet.outbox`                                      |
 
@@ -463,7 +477,7 @@ DOCKER_BUILDKIT=1 docker build --secret id=npmrc,src=$HOME/.npmrc -t ais-its-fle
   authority, super admin), the batch MMSI lookup and server-side sorting (technical keys masked for
   foreign vessels, stable pages), snapshot publication consumed from NATS (Nats-Msg-Id, commit
   order, cascades on fuel/type/engine/formula changes, tombstones, republish refused with
-  `403 PLATFORM_ADMIN_REQUIRED` for non-admins, per-key retries with backoff — a failing row holds
+  `403 PLATFORM_ADMIN_REQUIRED` for non-admins and `401 INVALID_API_KEY` for API keys, per-key retries with backoff — a failing row holds
   back only its own key —, parked rows, the kit's outbox gauges, boot republish, two relays sharing
   a backlog, vessel writes racing a cascade, a cascade over 70 000 vessels in a rolled-back
   transaction), the engine kind-change race (deterministic, with a share-locked fit in flight),
@@ -591,10 +605,11 @@ on read.
 
 - **Relay transaction during publication** — a pass of the kit's relay holds its transaction
   (locks on the claimed outbox rows only) while it publishes; during a NATS outage one pooled
-  connection stays idle in transaction for up to the 10 s JetStream request timeout per pass. The
-  lock is what keeps a vessel's snapshots in order across replicas without a lease protocol.
+  connection stays idle in transaction for up to one 10 s JetStream request timeout per pass (all
+  claimed vessels are published at once, whatever `OUTBOX_BATCH_SIZE`). The lock is what keeps a
+  vessel's snapshots in order across replicas without a lease protocol.
 - **Reference ids follow the shipped catalog** — `referenceIds` are validated against the
-  methodology catalog of the installed contracts (0.4.0: 149 references); an id catalogued later is
+  methodology catalog of the installed contracts (0.4.1: 164 references); an id catalogued later is
   refused until the service is upgraded.
 - **Not served here** — last-seen positions and CII grades of the vessel list (`include=lastSeen,
 ciiGrade` was proposed): fleet keeps master data and owns neither, and spec §6 forbids reading

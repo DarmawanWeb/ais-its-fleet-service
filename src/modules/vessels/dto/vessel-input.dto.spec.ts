@@ -4,6 +4,7 @@ import { MAX_PAGE } from '@darmawanweb/ais-its-nest/http';
 import { describe, expect, it } from 'vitest';
 
 import { SAMPLE_DIMENSIONS } from '../../../../test/fixtures/sample-vessel.js';
+import { fuelFormulaProblem } from '../../../domain/fuel-formula-problem.js';
 import { ReferenceListQuery } from '../../common/validation.js';
 import { UpdateEngineDto } from '../../engines/dto/engine.dto.js';
 import {
@@ -305,6 +306,39 @@ describe('CreateFuelFormulaDto', () => {
         ) as unknown,
       },
     });
+  });
+
+  it('stores exactly the formulas POST /fuel-formulas/validate reports valid, surrounding whitespace included', async () => {
+    // 505 characters, 15 once trimmed: stored, so the validate endpoint must
+    // not report FORMULA_TOO_LONG for it.
+    const padded = `speedKnot * 0.5${' '.repeat(490)}`;
+    const formulas = [
+      padded,
+      `\n\t${padded}\n`,
+      `  ${'1+'.repeat(249)}1  `,
+      `${'1+'.repeat(250)}1`,
+      '  2 * speed  ',
+      ' \n ',
+      ' speedKnot ',
+    ];
+    for (const formula of formulas) {
+      const errors = await errorsOf(CreateFuelFormulaDto, {
+        name: 'Probe',
+        mainEngineFormula: formula,
+        auxiliaryEngineFormula: '1',
+      });
+      expect(
+        errors.mainEngineFormula !== undefined,
+        JSON.stringify(formula),
+      ).toBe(fuelFormulaProblem(formula) !== null);
+    }
+    const stored = plainToInstance(CreateFuelFormulaDto, {
+      name: 'Padded',
+      mainEngineFormula: padded,
+      auxiliaryEngineFormula: '1',
+    });
+    expect(stored.mainEngineFormula).toBe('speedKnot * 0.5');
+    expect(fuelFormulaProblem(padded)).toBeNull();
   });
 });
 

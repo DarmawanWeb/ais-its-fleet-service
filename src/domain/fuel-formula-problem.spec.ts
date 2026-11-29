@@ -46,6 +46,44 @@ describe('fuelFormulaProblem', () => {
     },
   );
 
+  it('checks the formula as POST/PATCH store it (trimmed), with positions in the text as sent', () => {
+    // At most 500 characters once trimmed: the write DTOs store it.
+    const padded = `speedKnot * 0.5${' '.repeat(490)}`;
+    expect(padded.length).toBeGreaterThan(FUEL_FORMULA_LIMITS.maxLength);
+    expect(fuelFormulaProblem(padded)).toBeNull();
+    expect(fuelFormulaProblem(`\n\t ${padded}\r\n`)).toBeNull();
+    expect(fuelFormulaProblem(`  ${'1+'.repeat(249)}1  `)).toBeNull();
+
+    // Positions, and the message's, count the leading whitespace.
+    const unknown = fuelFormulaProblem('  2 * speed \n');
+    expect(unknown).toMatchObject({
+      code: 'UNKNOWN_IDENTIFIER',
+      position: 6,
+      token: 'speed',
+    });
+    expect(unknown?.message).toMatch(
+      /^Unknown identifier "speed".* at position 6$/,
+    );
+    expect(fuelFormulaProblem(` \n${'1+'.repeat(300)}  `)).toEqual({
+      code: 'FORMULA_TOO_LONG',
+      message: 'Longer than 500 characters at position 502',
+      position: 502,
+      token: null,
+    });
+    // The formula ends before its trailing whitespace.
+    expect(fuelFormulaProblem(' speedKnot +   ')).toMatchObject({
+      code: 'UNEXPECTED_END',
+      position: 12,
+      token: null,
+    });
+    expect(fuelFormulaProblem(' \t\n ')).toEqual({
+      code: 'EMPTY_FORMULA',
+      message: 'Empty formula at position 0',
+      position: 0,
+      token: null,
+    });
+  });
+
   it('reports more tokens than the limit when the length limit is raised', () => {
     // The default limits make 500 characters bind first; the code exists for
     // callers of the grammar with a larger maxLength.

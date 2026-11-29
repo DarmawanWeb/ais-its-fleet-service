@@ -6,6 +6,35 @@ All notable changes to `ais-its-fleet-service` are documented in this file. The 
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-11-29
+
+Patch release: `@darmawanweb/ais-its-contracts` 0.4.1 and `@darmawanweb/ais-its-nest` 0.3.1 (kit
+UPGRADING 0.3.0 -> 0.3.1). No migration, no API change; 0.2.0 and 0.2.1 replicas can run side by
+side.
+
+### Changed
+
+- Dependencies: contracts `^0.4.1`, kit `^0.3.1` (the lockfile moves both; one copy of contracts).
+- Audit records name their target as the change left it: `labels.targetLabel` (contracts 0.4.1)
+  carries the vessel name (`vessel.*`, also `vessel.photo.update` / `vessel.photo.delete`, the
+  deleted row's name for `vessel.delete`) and the engine, fuel, port, vessel type and fuel formula
+  names of their records, so the central audit log keeps them across later renames and deletions.
+  `meta` is unchanged.
+- Transaction re-runs (deadlock `40P01`, serialization failure `40001`) are logged from the kit's
+  `onRetry` with the SQLSTATE, the retry number and the sanitized error (no bound values), instead
+  of from the pause function; the pause is the kit's default 10–50 ms.
+- `openapi.json` regenerated: `POST /vessels/:id/republish` carries the kit's platform-admin
+  sentence, which now says that API keys get `401 INVALID_API_KEY`; the counter-sentence of 0.2.0
+  ("the note below applies to API keys only on routes that accept them") is gone, in the
+  description and in the README errors table.
+
+### Fixed
+
+- `SIGTERM` while the NATS server accepts the connection but never answers ends within
+  `SHUTDOWN_TIMEOUT_MS` with exit code `0` and the warning `NATS drain did not finish within … ms`
+  (kit K3, reported by fleet); the README known limitation "Stop while NATS does not answer" is
+  removed.
+
 ## [0.2.0] - 2026-11-23
 
 Upgrade to `@darmawanweb/ais-its-contracts` 0.4.0 and `@darmawanweb/ais-its-nest` 0.3.0: the
@@ -27,7 +56,9 @@ the web app reported are closed. Rolling updates from 0.1.x are supported (see _
   without it (the count spans every tenant's technical data).
 - `POST /fuel-formulas/validate { formula }` (`vessel:read`) → `200 { valid, problem }` with a
   stable `code` (`UNKNOWN_IDENTIFIER`, `WRONG_ARGUMENT_COUNT`, `NESTED_TOO_DEEPLY`, …), `message`,
-  `position` and `token` of the first problem; nothing is stored.
+  `position` and `token` of the first problem; nothing is stored. The formula is checked as
+  `POST` / `PATCH` store it (trimmed, so whitespace around a formula of at most 500 characters is
+  no `FORMULA_TOO_LONG`), with positions in the text as sent.
 - `referenceIds` on vessel types, fuels and engines (migration `0003_reference_ids.sql`,
   `text[]`, ≤ 20): ids of the methodology catalog's references next to the free-text `source`,
   validated against contracts `REFERENCES` (`400 VALIDATION_FAILED` otherwise; `[]` clears, `null`
@@ -47,14 +78,19 @@ the web app reported are closed. Rolling updates from 0.1.x are supported (see _
   mode) replaces the service's `FleetOutboxRelay`: every replica relays, a vessel's rows go out in
   `seq` order, a failing row backs off on its own (equal-jitter exponential from 1 s up to
   `OUTBOX_MAX_BACKOFF_MS`) and only its vessel waits; parked rows now also cover messages above
-  the server's `max_payload`. Same variables, same `fleet.outbox` table and envelope ids.
+  the server's `max_payload`. Same variables, same `fleet.outbox` table and envelope ids. A pass
+  still publishes all its vessels at once (`publishConcurrency` = `OUTBOX_BATCH_SIZE` instead of
+  the kit's 64), so while NATS does not answer it waits one 10 s JetStream request timeout, not
+  one per 64 vessels (which at `OUTBOX_BATCH_SIZE=1000` would outlast `SHUTDOWN_TIMEOUT_MS`).
 - **Metric changes** (dashboards and alerts): `aisits_outbox_relayed_total` reports
   `outcome="failed"` instead of `"retried"`; the gauge `aisits_outbox_failed` is now
   `aisits_outbox_failed_rows`; the outbox gauges are refreshed at most every second (parked rows
   every 10 s) instead of after every pass.
 - `POST /vessels/:id/republish` is guarded by the kit's `@RequirePlatformAdmin()`: same
   `403 PLATFORM_ADMIN_REQUIRED`, now also documented in OpenAPI (`x-required-roles: ["super_admin"]`)
-  and checked before the route's permission.
+  and checked before the route's permission. API keys never reach that check (no fleet route
+  accepts them): an `X-API-Key` gets `401 INVALID_API_KEY`, which the operation's description
+  states next to the kit's generic sentence.
 - A reference-data PATCH that changes only members the snapshots do not embed (`source`,
   `referenceIds`, a ship type's `icon`, an engine's `code`, a formula's `name` / `code`)
   republishes no vessel; changes of embedded members still republish every vessel using the row.
@@ -170,6 +206,7 @@ Found in review before the first release:
 - `src/db/schema.ts` did not declare most indexes, the CHECK constraints and the constraint names of
   the migration; it now mirrors them all and an integration test compares both.
 
-[Unreleased]: https://github.com/DarmawanWeb/ais-its-fleet-service/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/DarmawanWeb/ais-its-fleet-service/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/DarmawanWeb/ais-its-fleet-service/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/DarmawanWeb/ais-its-fleet-service/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/DarmawanWeb/ais-its-fleet-service/releases/tag/v0.1.0

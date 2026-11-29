@@ -747,7 +747,7 @@
     },
     "/api/v2/vessels/{id}/republish": {
       "post": {
-        "description": "Enqueues one fleet.vessel.upserted.v1 with the current data; the relay publishes it asynchronously.\n\nRequires a platform administrator (super_admin); other users and API keys get 403 PLATFORM_ADMIN_REQUIRED.",
+        "description": "Enqueues one fleet.vessel.upserted.v1 with the current data; the relay publishes it asynchronously.\n\nRequires a platform administrator (super_admin); other users get 403 PLATFORM_ADMIN_REQUIRED, and API keys are not accepted on this route (401 INVALID_API_KEY).",
         "operationId": "VesselsController_republish",
         "parameters": [
           {
@@ -1865,7 +1865,7 @@
     },
     "/api/v2/fuel-formulas/validate": {
       "post": {
-        "description": "The grammar the service stores formulas with (contracts validateFuelFormula: numbers, speedKnot, + - * / ** ^, parentheses, exp, log/ln, sqrt, pow, abs, min, max; at most 500 characters, depth 32). Always 200 with { valid, problem }: the first problem with a stable code, its position and token. Nothing is stored. Clients on contracts >= 0.4 can run validateFuelFormula locally instead.",
+        "description": "The grammar the service stores formulas with (contracts validateFuelFormula: numbers, speedKnot, + - * / ** ^, parentheses, exp, log/ln, sqrt, pow, abs, min, max; at most 500 characters, depth 32). The formula is checked as POST and PATCH store it, without surrounding whitespace; positions refer to the text as sent. Always 200 with { valid, problem }: the first problem with a stable code, its position and token. Nothing is stored. Clients on contracts >= 0.4 can run validateFuelFormula locally instead.",
         "operationId": "FuelFormulasController_validate",
         "parameters": [],
         "requestBody": {
@@ -2332,7 +2332,7 @@
   "info": {
     "title": "AIS Maritime Intelligence — AIS ITS Fleet Service",
     "description": "Vessel master data and reference data (vessel types, fuels, engines, fuel formulas, ports, registry); publishes VesselSnapshotV1 to the FLEET stream",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "contact": {}
   },
   "tags": [
@@ -3911,7 +3911,7 @@
             "type": "string",
             "example": "-0.0382 * speedKnot ** 2 + 0.8658 * speedKnot - 0.0197",
             "maxLength": 2000,
-            "description": "A main- or auxiliary-engine formula. Up to 2000 characters are checked (the grammar itself allows 500: longer ones report FORMULA_TOO_LONG)."
+            "description": "A main- or auxiliary-engine formula. Up to 2000 characters are accepted; surrounding whitespace is removed before the check, as POST and PATCH do (the grammar itself allows 500 characters after that: longer ones report FORMULA_TOO_LONG). Positions refer to the text as sent."
           }
         },
         "required": [

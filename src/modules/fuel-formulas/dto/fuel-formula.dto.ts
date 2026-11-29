@@ -135,7 +135,7 @@ export class ValidateFuelFormulaDto {
   @ApiProperty({
     example: '-0.0382 * speedKnot ** 2 + 0.8658 * speedKnot - 0.0197',
     maxLength: FUEL_FORMULA_VALIDATE_MAX_LENGTH,
-    description: `A main- or auxiliary-engine formula. Up to ${FUEL_FORMULA_VALIDATE_MAX_LENGTH} characters are checked (the grammar itself allows ${FUEL_FORMULA_LIMITS.maxLength}: longer ones report FORMULA_TOO_LONG).`,
+    description: `A main- or auxiliary-engine formula. Up to ${FUEL_FORMULA_VALIDATE_MAX_LENGTH} characters are accepted; surrounding whitespace is removed before the check, as POST and PATCH do (the grammar itself allows ${FUEL_FORMULA_LIMITS.maxLength} characters after that: longer ones report FORMULA_TOO_LONG). Positions refer to the text as sent.`,
   })
   @IsString()
   @MaxLength(FUEL_FORMULA_VALIDATE_MAX_LENGTH)

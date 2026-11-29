@@ -87,21 +87,37 @@ export function fuelFormulaProblemCode(
  * Checks a first fuel formula against the shared grammar (contracts
  * `validateFuelFormula`, default limits) and describes its first problem.
  *
+ * The formula is checked as `POST` / `PATCH /fuel-formulas` store it: without
+ * surrounding whitespace (`String#trim`, as `trimString` does before
+ * `@IsFuelFormula()`), so the 500-character limit applies to the trimmed text.
+ * Positions, and the position at the end of the message, refer to `source` as
+ * given (an editor's text); an empty formula is reported at 0.
+ *
  * @method fuel.first_formula
- * @returns `null` when the formula is in the grammar
+ * @returns `null` when the formula is in the grammar (and would be stored)
  */
 export function fuelFormulaProblem(source: string): FuelFormulaProblem | null {
-  const result = validateFuelFormula(source);
+  const formula = source.trim();
+  const result = validateFuelFormula(formula);
   if (result.valid) return null;
   const [issue] = result.errors;
   const code = fuelFormulaProblemCode(issue.message);
+  const offset = formula === '' ? 0 : source.length - source.trimStart().length;
+  const position = issue.position + offset;
   return {
     code,
-    message: issue.message,
-    position: issue.position,
+    message:
+      offset === 0
+        ? issue.message
+        : issue.message.replace(
+            / at position \d+$/,
+            ` at position ${position}`,
+          ),
+    position,
     token:
       code === 'FORMULA_TOO_LONG' || code === 'EMPTY_FORMULA'
         ? null
-        : tokenAt(source, issue.position),
+        : // `null` at the end of the formula, before any trailing whitespace.
+          tokenAt(formula, issue.position),
   };
 }

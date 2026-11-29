@@ -2,6 +2,7 @@ import {
   type Database,
   type Pool,
   type PoolClient,
+  type TransactionRetry,
   withTransaction,
 } from '@darmawanweb/ais-its-nest/db';
 import { Logger } from '@nestjs/common';
@@ -29,15 +30,18 @@ export const TRANSACTION_RETRIES = 3;
 const logger = new Logger('Transaction');
 
 /**
- * Pause before re-running a transaction, ms (the kit's default range,
- * 10–50 ms), logging the re-run: deadlocks are expected but rare, and their
- * frequency tells whether writes and cascades contend.
+ * Logs a re-run (kit `withTransaction({ onRetry })`, after the rollback):
+ * deadlocks are expected but rare, and their frequency tells whether writes
+ * and cascades contend. `error` is sanitized by the kit (no bound values).
  */
-function retryDelayMs(retry: number): number {
-  logger.warn(
-    `Transaction failed with a deadlock or serialization failure, re-running it (retry ${retry} of ${TRANSACTION_RETRIES})`,
-  );
-  return 10 + Math.floor(Math.random() * 40);
+function logRetry({ retry, retries, sqlState, error }: TransactionRetry): void {
+  logger.warn({
+    msg: `Transaction re-run after SQLSTATE ${sqlState} (retry ${retry} of ${retries})`,
+    err: error,
+    retry,
+    retries,
+    sqlState,
+  });
 }
 
 /**
@@ -45,8 +49,9 @@ function retryDelayMs(retry: number): number {
  * with drizzle bound to its client. A deadlock (`40P01`) or serialization
  * failure (`40001`) re-runs it up to {@link TRANSACTION_RETRIES} times —
  * the kit's `withTransaction({ retries })` finds the SQLSTATE behind
- * drizzle's `DrizzleQueryError` and waits 10–50 ms on a released client
- * between attempts. `work` may therefore run more than once: keep side
+ * drizzle's `DrizzleQueryError`, waits its default 10–50 ms on a released
+ * client between attempts and reports each re-run to `onRetry` (logged with
+ * the SQLSTATE, never the bound values). `work` may therefore run more than once: keep side
  * effects outside the database (S3, audit, metrics, relay wake-ups) after
  * this call.
  */
@@ -57,6 +62,6 @@ export function inTransaction<T>(
   return withTransaction(
     pool,
     (client) => work({ client, db: drizzle({ client, schema }) }),
-    { retries: TRANSACTION_RETRIES, retryDelayMs },
+    { retries: TRANSACTION_RETRIES, onRetry: logRetry },
   );
 }

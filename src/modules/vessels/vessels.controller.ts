@@ -274,6 +274,7 @@ export class VesselsController {
   @RequirePlatformAdmin()
   @ApiOperation({
     summary: 'Re-enqueue the snapshot of a vessel (super_admin)',
+    // The kit appends the platform-admin sentence (API keys: 401 INVALID_API_KEY).
     description:
       'Enqueues one fleet.vessel.upserted.v1 with the current data; the relay publishes it asynchronously.',
   })

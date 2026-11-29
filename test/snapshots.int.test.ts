@@ -32,6 +32,7 @@ import {
   problemOf,
   type ReferenceSet,
   uniqueCode,
+  uniqueMmsi,
 } from './support/fleet-fixtures.js';
 import {
   FleetStreamProbe,
@@ -410,6 +411,18 @@ describe('VesselSnapshotV1 publication through the transactional outbox', () => 
       problemOf(await service.request(org.admin, 'POST', url), 403).code,
     ).toBe('PLATFORM_ADMIN_REQUIRED');
     problemOf(await service.request(org.viewer, 'POST', url), 403);
+    // No fleet route accepts API keys: refused while authenticating, before
+    // the platform-admin check (not 403 PLATFORM_ADMIN_REQUIRED).
+    expect(
+      problemOf(
+        await service.app.inject({
+          method: 'POST',
+          url,
+          headers: { 'x-api-key': `sk_${randomUUID()}_secret` },
+        }),
+        401,
+      ).code,
+    ).toBe('INVALID_API_KEY');
     expect(
       bodyOf(await service.request(SUPER_ADMIN, 'POST', url), 202),
     ).toEqual({ vesselId: vessel.id, enqueued: 1 });
@@ -515,6 +528,88 @@ describe('VesselSnapshotV1 publication through the transactional outbox', () => 
     const vessel = await createVessel(service, org.admin, references);
     await probe.next(vessel.id, isUpsert);
     expect((await relay.relayOnce()).rejected).toBe(0);
+  });
+
+  it('publishes every vessel a pass claims at once, so an unreachable NATS costs one request timeout per pass', async () => {
+    // More vessels than the kit's default concurrency (64 keys at once), with
+    // which a pass waited one JetStream request timeout per group of 64.
+    const size = service.config.OUTBOX_BATCH_SIZE;
+    expect(size).toBeGreaterThan(64);
+    const pendingRows = async (): Promise<number> => {
+      const { rows } = await pool.query<{ count: number }>(
+        'SELECT count(*)::int AS count FROM outbox WHERE published_at IS NULL AND failed_at IS NULL',
+      );
+      return rows[0]?.count ?? 0;
+    };
+    // Nothing else is due: the next pass claims exactly the rows below.
+    await waitFor(async () => (await pendingRows()) === 0, {
+      message: 'the outbox did not drain',
+    });
+
+    // A NATS that accepts the connection but never answers: every
+    // publication hangs until the request timeout (`endOutage()`), then fails.
+    let inFlight = 0;
+    let peak = 0;
+    let endOutage: () => void = () => undefined;
+    const outage = new Promise<void>((resolve) => {
+      endOutage = resolve;
+    });
+    const spy = vi
+      .spyOn(service.app.get(EventPublisher), 'publishEvent')
+      .mockImplementation(async () => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        try {
+          await outage;
+        } finally {
+          inFlight -= 1;
+        }
+        throw new Error('TimeoutError: timeout');
+      });
+    const ids: string[] = [];
+    try {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        for (let index = 0; index < size; index += 1) {
+          const vesselId = newId();
+          ids.push(
+            await enqueueEvent(
+              client,
+              EVENT_TYPES.FLEET_VESSEL_DELETED,
+              { id: vesselId, mmsi: uniqueMmsi(), orgId: org.id },
+              { entityKey: vesselId },
+            ),
+          );
+        }
+        await client.query('COMMIT');
+      } finally {
+        client.release();
+      }
+      service.app.get(OutboxRelay).notify();
+
+      // One pass has every vessel in flight at once…
+      await waitFor(() => inFlight >= size, {
+        message: `fewer than ${size} publications in flight at once`,
+      });
+      expect(peak).toBe(size);
+      // …so one timeout ends it: every vessel failed once and waits for its retry.
+      endOutage();
+      await waitFor(
+        async () => {
+          const { rows } = await pool.query<{ count: number }>(
+            'SELECT count(*)::int AS count FROM outbox WHERE id = ANY($1::uuid[]) AND attempts >= 1',
+            [ids],
+          );
+          return rows[0]?.count === size;
+        },
+        { message: 'the pass did not record a failure for every vessel' },
+      );
+    } finally {
+      endOutage();
+      await pool.query('DELETE FROM outbox WHERE id = ANY($1::uuid[])', [ids]);
+      spy.mockRestore();
+    }
   });
 
   it('republishes the whole fleet on boot with FLEET_REPUBLISH_ON_BOOT=true', async () => {

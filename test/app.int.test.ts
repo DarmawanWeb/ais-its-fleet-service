@@ -149,6 +149,11 @@ describe(`${SERVICE.packageName} platform behaviour`, () => {
     const republish = operation('/api/v2/vessels/{id}/republish', 'post');
     expect(republish['x-required-roles']).toEqual(['super_admin']);
     expect(republish.description).toContain('PLATFORM_ADMIN_REQUIRED');
+    // No fleet route accepts API keys: they are refused before the admin check.
+    expect(republish.description).toContain('401 INVALID_API_KEY');
+    // The kit's sentence (0.3.1) says so itself; the old one claimed 403.
+    expect(republish.description).not.toContain('API keys get 403');
+    expect(republish.description).not.toContain('the note below');
   });
 
   it('exposes Prometheus metrics', async () => {
