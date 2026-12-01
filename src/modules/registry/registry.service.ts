@@ -14,6 +14,7 @@ import { invalidField, RegistryEntryNotFoundError } from '../../errors.js';
 import {
   type RegistryEntry,
   RegistryRepository,
+  type RegistryIdentity,
 } from './registry.repository.js';
 
 /**
@@ -61,6 +62,11 @@ export class RegistryService {
   }
 
   /** By MMSI (9 digits) or IMO number (7 digits, optionally `IMO…`). */
+  /** Registry identities of the MMSIs (nine-digit strings, validated by the DTO). */
+  identities(mmsis: readonly string[]): Promise<RegistryIdentity[]> {
+    return this.repository.identities(this.db, [...new Set(mmsis)].map(Number));
+  }
+
   async get(imoOrMmsi: string): Promise<RegistryEntry> {
     const key = parseRegistryKey(imoOrMmsi);
     if (key === undefined) {

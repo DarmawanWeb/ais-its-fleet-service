@@ -470,3 +470,6 @@ export function editedIdentityTargets(
   }
   return targets;
 }
+
+/** Most MMSIs one `GET /registry/identities` resolves (the live map asks in batches). */
+export const MAX_REGISTRY_IDENTITY_LOOKUP = 500;

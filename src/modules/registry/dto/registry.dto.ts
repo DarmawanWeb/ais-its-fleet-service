@@ -17,6 +17,7 @@ import {
 } from 'class-validator';
 
 import {
+  MAX_REGISTRY_IDENTITY_LOOKUP,
   REGISTRY_COMPLETENESS_FIELDS,
   REGISTRY_EDITABLE_FIELDS,
   REGISTRY_MATCH_MODES,
@@ -31,13 +32,16 @@ import {
   booleanQuery,
   imoText,
   IsImoNumber,
+  IsMmsiList,
   optionalQueryText,
+  splitList,
   trimString,
   upperTrimString,
 } from '../../common/validation.js';
 import type {
   RegistryEntry,
   RegistryEntryView,
+  RegistryIdentity,
 } from '../registry.repository.js';
 
 /** Query of `GET /registry/search`. */
@@ -536,4 +540,58 @@ export class UpdateRegistryEntryDto {
   @IsString()
   @Length(1, 64)
   readonly classCode?: string | null;
+}
+
+/** Query of `GET /registry/identities`. */
+export class RegistryIdentitiesQuery {
+  @ApiProperty({
+    type: String,
+    example: '525005223,373172000',
+    pattern: `^[0-9]{9}(,[0-9]{9}){0,${MAX_REGISTRY_IDENTITY_LOOKUP - 1}}$`,
+    description: `MMSIs to identify (comma-separated, 1–${MAX_REGISTRY_IDENTITY_LOOKUP}); unknown ones are simply absent from the answer.`,
+  })
+  @Transform(splitList)
+  @IsMmsiList(MAX_REGISTRY_IDENTITY_LOOKUP)
+  readonly mmsi!: string[];
+}
+
+/** The identity of a ship in the registry: what the live map shows of a vessel outside the fleet. */
+export class RegistryIdentityDto {
+  @ApiProperty({ example: 373172000 })
+  readonly mmsi: number;
+
+  @ApiProperty({
+    format: 'uuid',
+    description: 'Registry entry (`GET /registry/entries/:id`)',
+  })
+  readonly id: string;
+
+  @ApiProperty({ example: 'ARMONIA' })
+  readonly name: string;
+
+  @ApiProperty({ type: String, nullable: true, example: '9017628' })
+  readonly imo: string | null;
+
+  @ApiProperty({ type: String, nullable: true, example: 'A31A' })
+  readonly type: string | null;
+
+  @ApiProperty({ type: String, nullable: true, example: 'General Cargo Ship' })
+  readonly typeName: string | null;
+
+  @ApiProperty({ type: String, nullable: true, example: 'PA' })
+  readonly flag: string | null;
+
+  @ApiProperty({ type: String, nullable: true, example: 'Panama' })
+  readonly flagName: string | null;
+
+  constructor(entry: RegistryIdentity) {
+    this.mmsi = entry.mmsi;
+    this.id = entry.id;
+    this.name = entry.name;
+    this.imo = entry.imo;
+    this.type = entry.type;
+    this.typeName = entry.typeName;
+    this.flag = entry.flag;
+    this.flagName = entry.flagName;
+  }
 }

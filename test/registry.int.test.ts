@@ -458,6 +458,79 @@ describe('registry particulars (legacy SecondaryShip)', () => {
     );
     expect(rows).toEqual([{ mmsi }]);
   });
+  it('identifies a batch of MMSIs for the live map', async () => {
+    const word = `I${Date.now().toString(36).toUpperCase()}`;
+    const known = { mmsi: uniqueMmsi(), imo: validImo() };
+    const other = uniqueMmsi();
+    await inTransaction(pool, (transaction) =>
+      importLegacyRegistry(transaction.db, new RegistryRepository(), [
+        {
+          MMSI: String(known.mmsi),
+          IMO: known.imo,
+          NAME: `${word} KNOWN`,
+          TYPENAME: 'Tug',
+          TYPE: 'B32A',
+          FLAG: 'ID',
+          FLAGNAME: 'Indonesia',
+        },
+        { MMSI: String(other), NAME: `${word} OTHER` },
+      ]),
+    );
+    const unknown = uniqueMmsi();
+    const answer = bodyOf<Record<string, unknown>[]>(
+      await service.request(
+        viewer,
+        'GET',
+        `/api/v2/registry/identities?mmsi=${String(known.mmsi)},${String(unknown)},${String(other)}`,
+      ),
+      200,
+    );
+    expect(answer.map((row) => row.mmsi).sort()).toEqual(
+      [known.mmsi, other].sort(),
+    );
+    const { id, ...identity } =
+      answer.find((row) => row.mmsi === known.mmsi) ?? {};
+    expect(typeof id).toBe('string');
+    expect(identity).toEqual({
+      mmsi: known.mmsi,
+      name: `${word} KNOWN`,
+      imo: known.imo,
+      type: 'B32A',
+      typeName: 'Tug',
+      flag: 'ID',
+      flagName: 'Indonesia',
+    });
+
+    const tooMany = Array.from({ length: 501 }, () =>
+      String(uniqueMmsi()),
+    ).join(',');
+    for (const query of [
+      'mmsi=12345',
+      'mmsi=0525005223',
+      `mmsi=${tooMany}`,
+      '',
+    ]) {
+      expect(
+        (
+          await service.request(
+            viewer,
+            'GET',
+            `/api/v2/registry/identities?${query}`,
+          )
+        ).statusCode,
+      ).toBe(400);
+    }
+    expect(
+      (
+        await service.request(
+          null,
+          'GET',
+          `/api/v2/registry/identities?mmsi=${String(known.mmsi)}`,
+        )
+      ).statusCode,
+    ).toBe(401);
+  });
+
   it('gives every spelling variant of a type name the most frequent spelling', async () => {
     const word = `N${Date.now().toString(36).toUpperCase()}`;
     const common = `Tug ${word}`;

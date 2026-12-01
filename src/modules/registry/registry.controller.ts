@@ -33,6 +33,8 @@ import { readPhotoUpload } from '../vessels/photo-upload.js';
 import {
   RegistryEntryDto,
   RegistryFacetsDto,
+  RegistryIdentitiesQuery,
+  RegistryIdentityDto,
   RegistryListQuery,
   RegistryParticularsDto,
   RegistrySearchQuery,
@@ -173,6 +175,21 @@ export class RegistryController {
       ...page,
       data: page.data.map((entry) => new RegistryParticularsDto(entry)),
     };
+  }
+
+  @Get('identities')
+  @RequirePermissions('vessel:read')
+  @ApiOperation({
+    summary: 'Registry identities of a batch of MMSIs',
+    description:
+      'Name, IMO number, type and flag of the registry entries with these MMSIs: the live map names and colours vessels outside the fleet with them. Unknown MMSIs are absent.',
+  })
+  @ApiOkResponse({ type: [RegistryIdentityDto] })
+  async identities(
+    @Query() query: RegistryIdentitiesQuery,
+  ): Promise<RegistryIdentityDto[]> {
+    const rows = await this.registry.identities(query.mmsi);
+    return rows.map((row) => new RegistryIdentityDto(row));
   }
 
   @Get(':imoOrMmsi')

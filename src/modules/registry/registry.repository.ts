@@ -67,6 +67,18 @@ export interface RegistryBrowseOptions {
   readonly sort?: RegistrySort | undefined;
 }
 
+/** The identity columns of an entry with an MMSI (`GET /registry/identities`). */
+export interface RegistryIdentity {
+  readonly mmsi: number;
+  readonly id: string;
+  readonly name: string;
+  readonly imo: string | null;
+  readonly type: string | null;
+  readonly typeName: string | null;
+  readonly flag: string | null;
+  readonly flagName: string | null;
+}
+
 /** One value of a facet of `GET /registry/facets`. */
 export interface RegistryFacet {
   readonly name: string;
@@ -419,6 +431,30 @@ export class RegistryRepository {
       facet(t.flagName),
     ]);
     return { types, flags };
+  }
+
+  /** The identities of the entries with these MMSIs (unique index on `mmsi`); unknown ones are absent. */
+  async identities(
+    db: FleetDb,
+    mmsis: readonly number[],
+  ): Promise<RegistryIdentity[]> {
+    if (mmsis.length === 0) return [];
+    const rows = await db
+      .select({
+        mmsi: t.mmsi,
+        id: t.id,
+        name: t.name,
+        imo: t.imo,
+        type: t.type,
+        typeName: t.typeName,
+        flag: t.flag,
+        flagName: t.flagName,
+      })
+      .from(t)
+      .where(inArray(t.mmsi, [...mmsis]));
+    return rows.flatMap((row) =>
+      row.mmsi === null ? [] : [{ ...row, mmsi: row.mmsi }],
+    );
   }
 
   /** The entry with `id`; `lock` takes its row lock (`FOR UPDATE`). */

@@ -6,6 +6,18 @@ All notable changes to `ais-its-fleet-service` are documented in this file. The 
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-02
+
+No migration; 0.3.x and 0.4.0 replicas can run side by side.
+
+### Added
+
+- `GET /api/v2/registry/identities?mmsi=…` (`vessel:read`): name, IMO number, type and flag of
+  the registry entries with up to 500 MMSIs (comma-separated; unknown ones are absent), from the
+  unique index on `mmsi`. The live map names and colours the vessels outside the fleet with it
+  and links them to their registry entry. AIS reports carry no IMO number, so IMO-only entries
+  are matched once their MMSI is known (completed in the _Registri_ tab).
+
 ## [0.3.1] - 2026-12-02
 
 No migration, no API change; 0.3.0 and 0.3.1 replicas can run side by side.
