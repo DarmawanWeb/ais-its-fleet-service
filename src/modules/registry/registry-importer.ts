@@ -29,6 +29,14 @@ export interface RegistryImportReport {
   readonly convertedImoOnly: number;
   /** Documents written to the entry they came from although its MMSI or IMO number was changed by hand. */
   readonly editedIdentity: number;
+  /**
+   * Type and flag names given their group's most frequent spelling after the import
+   * (`RegistryRepository.normalizeNameSpellings`).
+   */
+  readonly normalizedSpellings: {
+    readonly typeNames: number;
+    readonly flagNames: number;
+  };
   /** Documents refused, with the reason (first 20). */
   readonly rejected: number;
   readonly rejections: readonly {
@@ -44,7 +52,9 @@ export interface RegistryImportReport {
  * valid IMO number are upserted by IMO number as IMO-only entries, unless an
  * entry with an MMSI has that IMO number (in the same import or already
  * stored), and are replaced once such an entry arrives. Invalid documents
- * are skipped and reported. Idempotent.
+ * are skipped and reported. Idempotent. Afterwards every spelling variant of a
+ * type or flag name ("TUG", "tug", "Containership") takes the most frequent
+ * spelling of its group, so the registry lists each name once.
  *
  * Hand edits survive (`PATCH /registry/entries/:id`): the fields an entry
  * lists in `edited_fields` keep their value, the photo is never touched, an
@@ -128,6 +138,7 @@ export async function importLegacyRegistry(
     imoOnly += result.inserted + result.updated;
     skippedKnownImo += result.skipped;
   }
+  const normalizedSpellings = await repository.normalizeNameSpellings(db);
   return {
     read: documents.length,
     inserted,
@@ -137,6 +148,7 @@ export async function importLegacyRegistry(
     skippedKnownImo,
     convertedImoOnly,
     editedIdentity,
+    normalizedSpellings,
     rejected: rejections.length,
     rejections: rejections.slice(0, 20),
   };

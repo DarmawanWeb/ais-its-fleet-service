@@ -2781,7 +2781,7 @@
   "info": {
     "title": "AIS Maritime Intelligence — AIS ITS Fleet Service",
     "description": "Vessel master data and reference data (vessel types, fuels, engines, fuel formulas, ports, registry); publishes VesselSnapshotV1 to the FLEET stream",
-    "version": "0.3.0",
+    "version": "0.3.1",
     "contact": {}
   },
   "tags": [

@@ -355,7 +355,50 @@ export class RegistryRepository {
     return { rows, total: totals[0]?.total ?? 0 };
   }
 
-  /** Type and flag names with their entry counts (case variants together), most frequent first. */
+  /**
+   * Gives every spelling variant of a type or flag name the group's most frequent spelling:
+   * names that differ only in case, spacing or punctuation ("TUG", "tug", "Tug";
+   * "Containership", "Container Ship") are one group. Fields edited by hand
+   * (`edited_fields`) keep their value; the source document stays in `raw`.
+   *
+   * @returns how many type and flag names were changed
+   */
+  async normalizeNameSpellings(
+    db: FleetDb,
+  ): Promise<{ typeNames: number; flagNames: number }> {
+    const normalize = async (
+      column: 'type_name' | 'flag_name',
+      field: 'typeName' | 'flagName',
+    ): Promise<number> => {
+      const name = sql.identifier(column);
+      const key = sql`lower(regexp_replace(${name}, '[^[:alnum:]]+', '', 'g'))`;
+      const { rows } = await db.execute<{ changed: number }>(
+        sql`WITH canon AS (
+              SELECT ${key} AS k, mode() WITHIN GROUP (ORDER BY ${name}) AS spelling
+                FROM ${t} WHERE ${name} IS NOT NULL GROUP BY 1
+            ), changed AS (
+              UPDATE ${t} AS r SET ${name} = canon.spelling, updated_at = now()
+                FROM canon
+               WHERE r.${name} IS NOT NULL
+                 AND lower(regexp_replace(r.${name}, '[^[:alnum:]]+', '', 'g')) = canon.k
+                 AND r.${name} <> canon.spelling
+                 AND NOT (${field} = ANY (r.edited_fields))
+              RETURNING 1
+            )
+            SELECT count(*)::int AS changed FROM changed`,
+      );
+      return rows[0]?.changed ?? 0;
+    };
+    return {
+      typeNames: await normalize('type_name', 'typeName'),
+      flagNames: await normalize('flag_name', 'flagName'),
+    };
+  }
+
+  /**
+   * Type and flag names with their entry counts, most frequent first. Case variants count
+   * together and the facet carries their most frequent spelling ("Tug", not the rarer "TUG").
+   */
   async facets(
     db: FleetDb,
   ): Promise<{ types: RegistryFacet[]; flags: RegistryFacet[] }> {
@@ -363,7 +406,7 @@ export class RegistryRepository {
       column: typeof t.typeName | typeof t.flagName,
     ): Promise<RegistryFacet[]> => {
       const { rows } = await db.execute<{ name: string; count: number }>(
-        sql`SELECT min(${column}) AS name, count(*)::int AS count
+        sql`SELECT mode() WITHIN GROUP (ORDER BY ${column}) AS name, count(*)::int AS count
               FROM ${t} WHERE ${column} IS NOT NULL
              GROUP BY lower(${column})
              ORDER BY count DESC, name

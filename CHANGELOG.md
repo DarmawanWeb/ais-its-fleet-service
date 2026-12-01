@@ -6,6 +6,26 @@ All notable changes to `ais-its-fleet-service` are documented in this file. The 
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-02
+
+No migration, no API change; 0.3.0 and 0.3.1 replicas can run side by side.
+
+### Changed
+
+- The registry import gives every spelling variant of a type or flag name the most frequent
+  spelling of its group (`RegistryRepository.normalizeNameSpellings`): names that differ only in
+  case, spacing or punctuation are one group ("TUG", "tug" and "Tug"; "Containership" and
+  "Container Ship"; "GENERALCARGO SHIP" and "General Cargo Ship"). Fields edited by hand keep
+  their value; the source document stays in `raw`. The import report counts the changes in
+  `normalizedSpellings`. On the production registry this changed 314 type names (36 groups) and
+  236 flag names (13 groups): 171 type names and 198 flag names remain, one spelling each.
+
+### Fixed
+
+- `GET /registry/facets` names each type and flag by the most frequent spelling of its case
+  variants (`mode()`), not the alphabetically first one ("TUG" with 8 entries stood for the
+  21 219 tugs, mostly written "Tug"). Counts and filtering are unchanged (case-insensitive).
+
 ## [0.3.0] - 2026-12-01
 
 The registry becomes browsable and editable: the web app's _Registri_ tab lists the 161 000 legacy

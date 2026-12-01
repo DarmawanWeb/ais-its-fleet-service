@@ -458,6 +458,64 @@ describe('registry particulars (legacy SecondaryShip)', () => {
     );
     expect(rows).toEqual([{ mmsi }]);
   });
+  it('gives every spelling variant of a type name the most frequent spelling', async () => {
+    const word = `N${Date.now().toString(36).toUpperCase()}`;
+    const common = `Tug ${word}`;
+    const edited = { mmsi: uniqueMmsi(), spelling: `TUG ${word}` };
+    const importDocs = (docs: Record<string, string>[]) =>
+      inTransaction(pool, (transaction) =>
+        importLegacyRegistry(transaction.db, new RegistryRepository(), docs),
+      );
+    const documents = [
+      { MMSI: String(uniqueMmsi()), NAME: `${word} ONE`, TYPENAME: common },
+      { MMSI: String(uniqueMmsi()), NAME: `${word} TWO`, TYPENAME: common },
+      { MMSI: String(uniqueMmsi()), NAME: `${word} SIX`, TYPENAME: common },
+      {
+        MMSI: String(uniqueMmsi()),
+        NAME: `${word} THREE`,
+        TYPENAME: common.toUpperCase(),
+      },
+      {
+        MMSI: String(uniqueMmsi()),
+        NAME: `${word} FOUR`,
+        TYPENAME: `tug${word.toLowerCase()}`,
+      },
+      { MMSI: String(edited.mmsi), NAME: `${word} FIVE`, TYPENAME: common },
+    ];
+    const first = await importDocs(documents);
+    expect(first.normalizedSpellings.typeNames).toBe(2);
+
+    const spellings = async () =>
+      (
+        await pool.query<{ type_name: string }>(
+          'SELECT DISTINCT type_name FROM fleet.registry_particulars WHERE name LIKE $1',
+          [`${word} %`],
+        )
+      ).rows
+        .map((row) => row.type_name)
+        .sort();
+    expect(await spellings()).toEqual([common]);
+
+    // A hand-edited type name keeps its spelling, also across a re-import.
+    await pool.query(
+      `UPDATE fleet.registry_particulars SET type_name = $2, edited_fields = '{typeName}'
+        WHERE mmsi = $1`,
+      [edited.mmsi, edited.spelling],
+    );
+    await importDocs(documents);
+    expect(await spellings()).toEqual([edited.spelling, common].sort());
+
+    // The facet counts the variants together under the most frequent spelling.
+    const facets = await inTransaction(pool, (transaction) =>
+      new RegistryRepository().facets(transaction.db),
+    );
+    expect(
+      facets.types.find(
+        (facet) => facet.name.toLowerCase() === common.toLowerCase(),
+      ),
+    ).toEqual({ name: common, count: 6 });
+  });
+
   it('browses with filters, facets and entry details', async () => {
     const word = `B${Date.now().toString(36).toUpperCase()}`;
     const typeName = `Tug ${word}`;
