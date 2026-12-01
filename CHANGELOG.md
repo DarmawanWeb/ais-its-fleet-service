@@ -6,6 +6,42 @@ All notable changes to `ais-its-fleet-service` are documented in this file. The 
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-01
+
+The registry becomes browsable and editable: the web app's _Registri_ tab lists the 161 000 legacy
+ships with filters, shows details, lets platform administrators complete missing data and add
+photos, and offers _Jadikan armada_. Migrations `0004` and `0005` are additive; rolling updates
+from 0.2.x are supported (README _Upgrading from 0.2.x_).
+
+### Added
+
+- `GET /registry` — pages of `RegistryEntryDto` with `q` (as `GET /registry/search`, best match
+  first without `sort`), `typeName`, `flagName` (exact, case-insensitive), `hasMmsi`, `incomplete`,
+  `builtFrom`, `builtTo`, `sort` (`name`, `built`, `gt`, `dwt`, `updatedAt`) and `order`.
+- `GET /registry/facets` — type and flag names with entry counts, most frequent first (60 s cache).
+- `GET /registry/entries/:id` and `PATCH /registry/entries/:id` (`reference:write`): hand edits of
+  `name`, `imo` (check digit), `mmsi`, `built`, `flag`, `flagName`, `type`, `typeName`, `gt`, `dwt`,
+  `loa`, `beam`, `draught`, `class`, `classCode`; `409 MMSI_ALREADY_EXISTS` / `IMO_ALREADY_EXISTS`
+  name the other entry (`entryId`). Audited as `registry_entry.update`.
+- `POST` / `DELETE /registry/entries/:id/photo` (`reference:write`): photos like vessel photos
+  (`registry/<entryId>/…` in the photo bucket), audited as `registry_entry.photo.update` / `.delete`.
+- `RegistryEntryDto`: the particulars plus `missingFields`, `photoUrl`, `editedFields`, `editedAt`
+  and `fleetVesselMmsi` (the vessel of the caller's organization that is the same ship).
+- Migration `0005_registry_edits`: `photo_key`, `edited_fields text[] NOT NULL DEFAULT '{}'`,
+  `edited_at`, `edited_by`, indexes on `lower(type_name)` and `lower(flag_name)`.
+- Registry entries known only by their IMO number (migration `0004_registry_imo_only`): sources
+  without an MMSI (`"0"` or blank) keep ships with a valid IMO number as IMO-only entries
+  (`mmsi: null`), replaced once an entry with an MMSI and the same IMO number arrives; the import
+  report counts `imoOnly`, `replacedImoOnly` and `skippedKnownImo`.
+
+### Changed
+
+- `pnpm registry:import` keeps hand edits: edited fields keep their values, photos are never
+  touched, edited or photographed IMO-only entries are converted in place (or merged) instead of
+  replaced, and documents of entries whose MMSI or IMO number was corrected by hand are written to
+  them; the report adds `convertedImoOnly` and `editedIdentity`.
+- `RegistryParticularsDto.mmsi` is nullable (IMO-only entries).
+
 ## [0.2.1] - 2026-11-29
 
 Patch release: `@darmawanweb/ais-its-contracts` 0.4.1 and `@darmawanweb/ais-its-nest` 0.3.1 (kit

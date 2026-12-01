@@ -68,3 +68,15 @@ export function photoObjectKey(
 ): string {
   return `vessels/${vesselId}/${photoId}.${EXTENSIONS[mediaType]}`;
 }
+
+/**
+ * Object key of a registry entry photo: `registry/<entryId>/<photoId>.<ext>`
+ * (a new key per upload, as {@link photoObjectKey}).
+ */
+export function registryPhotoObjectKey(
+  entryId: string,
+  photoId: string,
+  mediaType: PhotoMediaType,
+): string {
+  return `registry/${entryId}/${photoId}.${EXTENSIONS[mediaType]}`;
+}

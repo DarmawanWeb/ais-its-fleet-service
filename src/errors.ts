@@ -100,6 +100,29 @@ export class ImoTakenError extends ConflictError {
   }
 }
 
+/**
+ * `409 MMSI_ALREADY_EXISTS` / `IMO_ALREADY_EXISTS` of a registry edit: the
+ * MMSI or IMO number belongs to another registry entry, named by `entryId`.
+ */
+export class RegistryIdentityTakenError extends ConflictError {
+  constructor(
+    key: { readonly mmsi: number } | { readonly imo: string },
+    entryId: string,
+    cause?: unknown,
+  ) {
+    super(
+      'mmsi' in key
+        ? `MMSI ${key.mmsi} belongs to registry entry ${entryId}`
+        : `IMO ${key.imo} belongs to registry entry ${entryId}`,
+      {
+        code: 'mmsi' in key ? 'MMSI_ALREADY_EXISTS' : 'IMO_ALREADY_EXISTS',
+        extra: { ...key, entryId },
+        cause,
+      },
+    );
+  }
+}
+
 /** `403 ORGANIZATION_REQUIRED`: the principal has no active organization. */
 export class OrganizationRequiredError extends ForbiddenError {
   constructor() {
@@ -154,12 +177,17 @@ export class UnsupportedPhotoError extends DomainError {
   }
 }
 
-/** `404 PHOTO_NOT_FOUND`: the vessel has no photo. */
+/** `404 PHOTO_NOT_FOUND`: the vessel (or registry entry) has no photo. */
 export class PhotoNotFoundError extends NotFoundError {
-  constructor(vesselId: string) {
-    super(`Vessel ${vesselId} has no photo`, {
-      code: 'PHOTO_NOT_FOUND',
-      extra: { vesselId },
-    });
+  constructor(id: string, owner: 'vessel' | 'registry_entry' = 'vessel') {
+    super(
+      owner === 'vessel'
+        ? `Vessel ${id} has no photo`
+        : `Registry entry ${id} has no photo`,
+      {
+        code: 'PHOTO_NOT_FOUND',
+        extra: owner === 'vessel' ? { vesselId: id } : { entryId: id },
+      },
+    );
   }
 }

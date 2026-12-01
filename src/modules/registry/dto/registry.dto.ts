@@ -1,14 +1,44 @@
-import { PageQueryDto } from '@darmawanweb/ais-its-nest/http';
+import {
+  IsOptionalNotNull,
+  PageQueryDto,
+} from '@darmawanweb/ais-its-nest/http';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
-import { IsIn, IsOptional, IsString, Length } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import {
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Length,
+  Max,
+  Min,
+} from 'class-validator';
 
 import {
+  REGISTRY_COMPLETENESS_FIELDS,
+  REGISTRY_EDITABLE_FIELDS,
   REGISTRY_MATCH_MODES,
+  REGISTRY_SORT_KEYS,
+  type RegistryCompletenessField,
+  type RegistryEditableField,
   type RegistryMatchMode,
+  type RegistrySortKey,
 } from '../../../domain/registry.js';
-import { trimString } from '../../common/validation.js';
-import type { RegistryEntry } from '../registry.repository.js';
+import { SORT_ORDERS, type SortOrder } from '../../../domain/vessel-list.js';
+import {
+  booleanQuery,
+  imoText,
+  IsImoNumber,
+  optionalQueryText,
+  trimString,
+  upperTrimString,
+} from '../../common/validation.js';
+import type {
+  RegistryEntry,
+  RegistryEntryView,
+} from '../registry.repository.js';
 
 /** Query of `GET /registry/search`. */
 export class RegistrySearchQuery extends PageQueryDto {
@@ -130,4 +160,380 @@ export class RegistryParticularsDto {
     this.classCode = entry.classCode;
     this.updatedAt = entry.updatedAt.toISOString();
   }
+}
+
+/** Query of `GET /registry` (browse the registry). */
+export class RegistryListQuery extends PageQueryDto {
+  @ApiPropertyOptional({
+    example: 'dharma',
+    minLength: 1,
+    maxLength: 100,
+    description:
+      'Name, IMO number or MMSI, matched as by `GET /registry/search` (a blank value means no search). Without `sort`, the best matches come first.',
+  })
+  @IsOptional()
+  @Transform(optionalQueryText)
+  @IsString()
+  @Length(1, 100)
+  readonly q?: string;
+
+  @ApiPropertyOptional({
+    enum: REGISTRY_MATCH_MODES,
+    default: 'auto',
+    description: 'Name matching of `q`, as in `GET /registry/search`',
+  })
+  @IsOptional()
+  @IsIn(REGISTRY_MATCH_MODES)
+  readonly match?: RegistryMatchMode;
+
+  @ApiPropertyOptional({
+    example: 'Passenger/Ro-Ro Cargo Ship',
+    maxLength: 120,
+    description:
+      'Exact type name, case-insensitive (values: `GET /registry/facets`)',
+  })
+  @IsOptional()
+  @Transform(optionalQueryText)
+  @IsString()
+  @Length(1, 120)
+  readonly typeName?: string;
+
+  @ApiPropertyOptional({
+    example: 'Indonesia',
+    maxLength: 120,
+    description:
+      'Exact flag name, case-insensitive (values: `GET /registry/facets`)',
+  })
+  @IsOptional()
+  @Transform(optionalQueryText)
+  @IsString()
+  @Length(1, 120)
+  readonly flagName?: string;
+
+  @ApiPropertyOptional({
+    type: String,
+    enum: ['true', 'false'],
+    description: '`true`: entries with an MMSI; `false`: IMO-only entries',
+  })
+  @IsOptional()
+  @Transform(booleanQuery)
+  @IsBoolean()
+  readonly hasMmsi?: boolean;
+
+  @ApiPropertyOptional({
+    type: String,
+    enum: ['true', 'false'],
+    description: `\`true\`: entries missing any of ${REGISTRY_COMPLETENESS_FIELDS.join(', ')} (\`missingFields\` not empty); \`false\`: complete entries`,
+  })
+  @IsOptional()
+  @Transform(booleanQuery)
+  @IsBoolean()
+  readonly incomplete?: boolean;
+
+  @ApiPropertyOptional({
+    type: 'integer',
+    minimum: 1800,
+    maximum: 2200,
+    description: 'Built in or after this year',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1800)
+  @Max(2200)
+  readonly builtFrom?: number;
+
+  @ApiPropertyOptional({
+    type: 'integer',
+    minimum: 1800,
+    maximum: 2200,
+    description: 'Built in or before this year',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1800)
+  @Max(2200)
+  readonly builtTo?: number;
+
+  @ApiPropertyOptional({
+    enum: REGISTRY_SORT_KEYS,
+    default: 'name',
+    description:
+      'Sort key; ties by name, then id. Default `name`, but with `q` and no `sort` the best matches come first (as `GET /registry/search`).',
+  })
+  @IsOptional()
+  @IsIn(REGISTRY_SORT_KEYS)
+  readonly sort?: RegistrySortKey;
+
+  @ApiPropertyOptional({
+    enum: SORT_ORDERS,
+    default: 'asc',
+    description: 'Direction of `sort`; entries without a value come last',
+  })
+  @IsOptional()
+  @IsIn(SORT_ORDERS)
+  readonly order?: SortOrder;
+}
+
+/** A registry entry with its completeness, manual edits, photo and fleet membership. */
+export class RegistryEntryDto extends RegistryParticularsDto {
+  @ApiProperty({
+    type: [String],
+    enum: REGISTRY_COMPLETENESS_FIELDS,
+    example: ['dwt', 'beam'],
+    description: `Absent values among ${REGISTRY_COMPLETENESS_FIELDS.join(', ')}, in this order`,
+  })
+  readonly missingFields: RegistryCompletenessField[];
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: 'Presigned GET URL of the photo, valid 1 h',
+  })
+  readonly photoUrl: string | null;
+
+  @ApiProperty({
+    type: [String],
+    enum: REGISTRY_EDITABLE_FIELDS,
+    example: ['typeName', 'gt'],
+    description:
+      'Fields changed by hand (`PATCH /registry/entries/:id`); registry imports keep their values',
+  })
+  readonly editedFields: RegistryEditableField[];
+
+  @ApiProperty({
+    type: String,
+    format: 'date-time',
+    nullable: true,
+    description: 'Last hand edit (fields or photo); `null` when never edited',
+  })
+  readonly editedAt: string | null;
+
+  @ApiProperty({
+    type: Number,
+    nullable: true,
+    example: 525005223,
+    description:
+      "MMSI of the vessel of the caller's organization that is this ship (same MMSI or IMO number), `null` when the organization has none",
+  })
+  readonly fleetVesselMmsi: number | null;
+
+  constructor(view: RegistryEntryView) {
+    super(view.entry);
+    this.missingFields = view.missingFields;
+    this.photoUrl = view.photoUrl;
+    this.editedFields = view.editedFields;
+    this.editedAt = view.entry.editedAt?.toISOString() ?? null;
+    this.fleetVesselMmsi = view.fleetVesselMmsi;
+  }
+}
+
+/** One value of a facet and how many entries have it. */
+export class RegistryFacetDto {
+  @ApiProperty({ example: 'Indonesia' })
+  readonly name!: string;
+
+  @ApiProperty({ example: 1523 })
+  readonly count!: number;
+}
+
+/** `GET /registry/facets`. */
+export class RegistryFacetsDto {
+  @ApiProperty({
+    type: [RegistryFacetDto],
+    description:
+      'Type names, most frequent first (case variants counted together)',
+  })
+  readonly types!: RegistryFacetDto[];
+
+  @ApiProperty({
+    type: [RegistryFacetDto],
+    description:
+      'Flag names, most frequent first (case variants counted together)',
+  })
+  readonly flags!: RegistryFacetDto[];
+}
+
+/**
+ * `PATCH /registry/entries/:id`: absent members keep their value, `null`
+ * clears (except `name`). Only members that change the stored value are
+ * applied and marked as edited.
+ */
+export class UpdateRegistryEntryDto {
+  @ApiPropertyOptional({ example: 'DHARMA FERRY VIII', maxLength: 200 })
+  @IsOptionalNotNull()
+  @Transform(trimString)
+  @IsString()
+  @Length(1, 200)
+  readonly name?: string;
+
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    example: '9037941',
+    description:
+      '7 digits with a valid check digit (an `IMO` prefix is stripped); unique among registry entries (else `409 IMO_ALREADY_EXISTS`)',
+  })
+  @IsOptional()
+  @Transform(imoText)
+  @IsImoNumber()
+  readonly imo?: string | null;
+
+  @ApiPropertyOptional({
+    type: Number,
+    nullable: true,
+    example: 525005223,
+    minimum: 100_000_000,
+    maximum: 999_999_999,
+    description:
+      'Unique among registry entries (else `409 MMSI_ALREADY_EXISTS`); an entry keeps an MMSI or an IMO number',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(100_000_000)
+  @Max(999_999_999)
+  readonly mmsi?: number | null;
+
+  @ApiPropertyOptional({
+    type: Number,
+    nullable: true,
+    example: 1990,
+    minimum: 1800,
+    maximum: 2200,
+    description: 'Year built',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1800)
+  @Max(2200)
+  readonly built?: number | null;
+
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    example: 'ID',
+    maxLength: 8,
+    description: 'Flag code (upper-cased)',
+  })
+  @IsOptional()
+  @Transform(upperTrimString)
+  @IsString()
+  @Length(1, 8)
+  readonly flag?: string | null;
+
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    example: 'Indonesia',
+    maxLength: 120,
+  })
+  @IsOptional()
+  @Transform(trimString)
+  @IsString()
+  @Length(1, 120)
+  readonly flagName?: string | null;
+
+  @ApiPropertyOptional({ type: String, nullable: true, maxLength: 120 })
+  @IsOptional()
+  @Transform(trimString)
+  @IsString()
+  @Length(1, 120)
+  readonly type?: string | null;
+
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    example: 'Passenger/Ro-Ro Cargo Ship',
+    maxLength: 120,
+  })
+  @IsOptional()
+  @Transform(trimString)
+  @IsString()
+  @Length(1, 120)
+  readonly typeName?: string | null;
+
+  @ApiPropertyOptional({
+    type: Number,
+    nullable: true,
+    minimum: 0,
+    maximum: 1_000_000,
+    description: 'Gross tonnage',
+  })
+  @IsOptional()
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @Min(0)
+  @Max(1_000_000)
+  readonly gt?: number | null;
+
+  @ApiPropertyOptional({
+    type: Number,
+    nullable: true,
+    minimum: 0,
+    maximum: 1_000_000,
+    description: 'Deadweight, t',
+  })
+  @IsOptional()
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @Min(0)
+  @Max(1_000_000)
+  readonly dwt?: number | null;
+
+  @ApiPropertyOptional({
+    type: Number,
+    nullable: true,
+    minimum: 0,
+    maximum: 600,
+    description: 'Length overall, m (`loaM` in responses)',
+  })
+  @IsOptional()
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @Min(0)
+  @Max(600)
+  readonly loa?: number | null;
+
+  @ApiPropertyOptional({
+    type: Number,
+    nullable: true,
+    minimum: 0,
+    maximum: 100,
+    description: 'Breadth, m (`beamM` in responses)',
+  })
+  @IsOptional()
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @Min(0)
+  @Max(100)
+  readonly beam?: number | null;
+
+  @ApiPropertyOptional({
+    type: Number,
+    nullable: true,
+    minimum: 0,
+    maximum: 50,
+    description: 'Draught, m (`draughtM` in responses)',
+  })
+  @IsOptional()
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @Min(0)
+  @Max(50)
+  readonly draught?: number | null;
+
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    maxLength: 120,
+    description: 'Classification society',
+  })
+  @IsOptional()
+  @Transform(trimString)
+  @IsString()
+  @Length(1, 120)
+  readonly class?: string | null;
+
+  @ApiPropertyOptional({ type: String, nullable: true, maxLength: 64 })
+  @IsOptional()
+  @Transform(trimString)
+  @IsString()
+  @Length(1, 64)
+  readonly classCode?: string | null;
 }

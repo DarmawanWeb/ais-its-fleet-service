@@ -3,6 +3,8 @@ import {
   validateFuelFormula,
 } from '@darmawanweb/ais-its-contracts/domain';
 import { getReference } from '@darmawanweb/ais-its-contracts/references';
+
+import { isValidImo } from '../../domain/registry.js';
 import { PageQueryDto } from '@darmawanweb/ais-its-nest/http';
 import type { Type as ClassType } from '@nestjs/common';
 import { ApiPropertyOptional, PartialType } from '@nestjs/swagger';
@@ -233,4 +235,49 @@ export class ReferenceListQuery extends PageQueryDto {
 /** Escapes `%`, `_` and `\` so user input matches literally in LIKE patterns. */
 export function escapeLikePattern(value: string): string {
   return value.replace(/[\\%_]/g, (character) => `\\${character}`);
+}
+
+/**
+ * A 7-digit IMO ship identification number with a valid check digit
+ * (`isValidImo`); trim and strip an `IMO` prefix with {@link imoText} first.
+ */
+export function IsImoNumber(options?: ValidationOptions): PropertyDecorator {
+  return (target: object, propertyName: string | symbol) => {
+    registerDecorator({
+      name: 'isImoNumber',
+      target: target.constructor,
+      propertyName: String(propertyName),
+      ...(options === undefined ? {} : { options }),
+      validator: {
+        validate: (value: unknown) =>
+          typeof value === 'string' && isValidImo(value),
+        defaultMessage: (args: ValidationArguments) =>
+          `${args.property} must be a 7-digit IMO number with a valid check digit`,
+      },
+    });
+  };
+}
+
+/** Trims string input and strips an `IMO` prefix (`IMO 9037941` → `9037941`). */
+export function imoText(params: TransformFnParams): unknown {
+  const input: unknown = params.value;
+  return typeof input === 'string'
+    ? input.trim().replace(/^IMO\s*/i, '')
+    : input;
+}
+
+/** Trims string input; a blank string becomes `undefined` (an absent query filter). */
+export function optionalQueryText(params: TransformFnParams): unknown {
+  const input: unknown = params.value;
+  if (typeof input !== 'string') return input;
+  const trimmed = input.trim();
+  return trimmed === '' ? undefined : trimmed;
+}
+
+/** `"true"` / `"false"` query values as booleans (other values pass unchanged and fail `@IsBoolean()`). */
+export function booleanQuery(params: TransformFnParams): unknown {
+  const input: unknown = params.value;
+  if (input === 'true') return true;
+  if (input === 'false') return false;
+  return input;
 }

@@ -51,6 +51,7 @@ describe(`${SERVICE.packageName} platform behaviour`, () => {
       'outbox_kit_indexes',
       'reference_ids',
       'registry_imo_only',
+      'registry_edits',
     ]);
   });
 

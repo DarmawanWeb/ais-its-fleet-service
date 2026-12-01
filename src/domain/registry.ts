@@ -253,3 +253,220 @@ export function mapLegacySecondaryShip(
     },
   };
 }
+
+/**
+ * Fields of a registry entry a hand edit may change (`PATCH
+ * /registry/entries/:id`, API names). The importer keeps the manual value of
+ * every field an entry lists in `editedFields`.
+ */
+export const REGISTRY_EDITABLE_FIELDS = [
+  'name',
+  'imo',
+  'mmsi',
+  'built',
+  'flag',
+  'flagName',
+  'type',
+  'typeName',
+  'gt',
+  'dwt',
+  'loa',
+  'beam',
+  'draught',
+  'class',
+  'classCode',
+] as const;
+
+/** A field of {@link REGISTRY_EDITABLE_FIELDS}. */
+export type RegistryEditableField = (typeof REGISTRY_EDITABLE_FIELDS)[number];
+
+/** New values of editable fields (`null` clears; absent keeps). */
+export type RegistryEdits = {
+  readonly [Field in RegistryEditableField]?: RegistryParticulars[Field];
+};
+
+/**
+ * Fields an entry should have, in the order `missingFields` lists the absent
+ * ones; `GET /registry?incomplete=true` returns the entries missing any.
+ */
+export const REGISTRY_COMPLETENESS_FIELDS = [
+  'mmsi',
+  'imo',
+  'typeName',
+  'flagName',
+  'built',
+  'gt',
+  'dwt',
+  'loa',
+  'beam',
+] as const;
+
+/** A field of {@link REGISTRY_COMPLETENESS_FIELDS}. */
+export type RegistryCompletenessField =
+  (typeof REGISTRY_COMPLETENESS_FIELDS)[number];
+
+/** The completeness fields an entry lacks (`null`), in {@link REGISTRY_COMPLETENESS_FIELDS} order. */
+export function registryMissingFields(
+  entry: Pick<RegistryParticulars, RegistryCompletenessField>,
+): RegistryCompletenessField[] {
+  return REGISTRY_COMPLETENESS_FIELDS.filter((field) => entry[field] === null);
+}
+
+/**
+ * The edits that change a stored value, and the fields they change: members
+ * equal to the stored value are dropped, so a client sending the whole entry
+ * marks only what it really changed as edited.
+ */
+export function changedRegistryFields(
+  current: Pick<RegistryParticulars, RegistryEditableField>,
+  edits: RegistryEdits,
+): {
+  readonly changes: RegistryEdits;
+  readonly fields: RegistryEditableField[];
+} {
+  const fields = REGISTRY_EDITABLE_FIELDS.filter(
+    (field) => edits[field] !== undefined && edits[field] !== current[field],
+  );
+  const changes: Record<string, unknown> = {};
+  for (const field of fields) changes[field] = edits[field];
+  return { changes, fields };
+}
+
+/** `fields` without duplicates, in {@link REGISTRY_EDITABLE_FIELDS} order (unknown names dropped). */
+export function normalizeEditedFields(
+  fields: Iterable<string>,
+): RegistryEditableField[] {
+  const set = new Set(fields);
+  return REGISTRY_EDITABLE_FIELDS.filter((field) => set.has(field));
+}
+
+/** The manual state of a stored registry entry. */
+export interface RegistryManualState {
+  readonly editedFields: readonly string[];
+  readonly editedAt: Date | null;
+  readonly editedBy: string | null;
+  readonly photoKey: string | null;
+}
+
+/** What {@link mergeImoOnlyEdits} writes to the entry with the MMSI. */
+export interface RegistryEditsMerge {
+  /** Values of the fields edited only on the IMO-only entry. */
+  readonly changes: RegistryEdits;
+  readonly editedFields: RegistryEditableField[];
+  readonly editedAt: Date | null;
+  readonly editedBy: string | null;
+  readonly photoKey: string | null;
+  /** The IMO-only entry's photo when both have one (its object is no longer referenced). */
+  readonly orphanedPhotoKey: string | null;
+}
+
+/**
+ * Folds an edited or photographed IMO-only entry into the entry with an MMSI
+ * of the same ship (same IMO number) that an import brings while that MMSI
+ * already has an entry: the fields edited only on the IMO-only entry take
+ * its values (except its missing MMSI), the edited fields are united, the
+ * later edit time wins and the photo moves over when the MMSI entry has
+ * none. Edits of the MMSI entry always win.
+ */
+export function mergeImoOnlyEdits(
+  target: RegistryParticulars & RegistryManualState,
+  source: RegistryParticulars & RegistryManualState,
+): RegistryEditsMerge {
+  const targetFields = new Set(target.editedFields);
+  const taken = normalizeEditedFields(source.editedFields).filter(
+    (field) => field !== 'mmsi' && !targetFields.has(field),
+  );
+  const changes: Record<string, unknown> = {};
+  for (const field of taken) changes[field] = source[field];
+  const sourceLater =
+    source.editedAt !== null &&
+    (target.editedAt === null || source.editedAt > target.editedAt);
+  return {
+    changes,
+    editedFields: normalizeEditedFields([...target.editedFields, ...taken]),
+    editedAt: sourceLater ? source.editedAt : target.editedAt,
+    editedBy: sourceLater ? source.editedBy : target.editedBy,
+    photoKey: target.photoKey ?? source.photoKey,
+    orphanedPhotoKey:
+      target.photoKey !== null && source.photoKey !== null
+        ? source.photoKey
+        : null,
+  };
+}
+
+/** Sort keys of `GET /registry`. */
+export const REGISTRY_SORT_KEYS = [
+  'name',
+  'built',
+  'gt',
+  'dwt',
+  'updatedAt',
+] as const;
+
+/** A sort key of {@link REGISTRY_SORT_KEYS}. */
+export type RegistrySortKey = (typeof REGISTRY_SORT_KEYS)[number];
+
+/** Filters of `GET /registry` (all optional, combined with AND). */
+export interface RegistryFilter {
+  /** Exact type name, case-insensitive. */
+  readonly typeName?: string | undefined;
+  /** Exact flag name, case-insensitive. */
+  readonly flagName?: string | undefined;
+  readonly hasMmsi?: boolean | undefined;
+  /** Missing any of {@link REGISTRY_COMPLETENESS_FIELDS} (`false`: none). */
+  readonly incomplete?: boolean | undefined;
+  readonly builtFrom?: number | undefined;
+  readonly builtTo?: number | undefined;
+}
+
+/**
+ * The identity a stored entry was imported under (from its `raw` source
+ * document), or `undefined` when the document does not map (rows written
+ * without one). The importer uses it to find entries whose MMSI or IMO
+ * number was since changed by hand.
+ */
+export function sourceIdentityOf(
+  raw: LegacySecondaryShip,
+): { readonly mmsi: number | null; readonly imo: string | null } | undefined {
+  const mapped = mapLegacySecondaryShip(raw);
+  return mapped.ok
+    ? { mmsi: mapped.particulars.mmsi, imo: mapped.particulars.imo }
+    : undefined;
+}
+
+/** The key an import matches a document by: its MMSI, or the IMO number of an IMO-only document. */
+export function registryImportKey(identity: {
+  readonly mmsi: number | null;
+  readonly imo: string | null;
+}): string | undefined {
+  if (identity.mmsi !== null) return `mmsi:${identity.mmsi}`;
+  return identity.imo === null ? undefined : `imo:${identity.imo}`;
+}
+
+/**
+ * Entries an import must write by id: those whose MMSI or IMO number was
+ * changed by hand so that the import key of their source document
+ * ({@link sourceIdentityOf} of `raw`) no longer finds them. Maps that key to
+ * the entry id; the importer then updates the entry, keeping its edits,
+ * instead of inserting the document as a new entry.
+ */
+export function editedIdentityTargets(
+  rows: readonly {
+    readonly id: string;
+    readonly mmsi: number | null;
+    readonly imo: string | null;
+    readonly raw: LegacySecondaryShip;
+  }[],
+): Map<string, string> {
+  const targets = new Map<string, string>();
+  for (const row of rows) {
+    const source = sourceIdentityOf(row.raw);
+    if (source === undefined) continue;
+    const key = registryImportKey(source);
+    if (key === undefined || key === registryImportKey(row)) continue;
+    // An MMSI entry is found by its MMSI whatever its IMO number.
+    if (source.mmsi !== null && row.mmsi === source.mmsi) continue;
+    targets.set(key, row.id);
+  }
+  return targets;
+}

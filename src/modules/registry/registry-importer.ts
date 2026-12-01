@@ -1,5 +1,6 @@
 import type { FleetDb } from '../../db/database.js';
 import {
+  editedIdentityTargets,
   type LegacySecondaryShip,
   mapLegacySecondaryShip,
   type RegistryParticulars,
@@ -20,6 +21,14 @@ export interface RegistryImportReport {
   readonly replacedImoOnly: number;
   /** IMO-only documents skipped: their IMO number belongs to an entry with an MMSI. */
   readonly skippedKnownImo: number;
+  /**
+   * IMO-only entries with hand edits or a photo that took the MMSI of an
+   * arriving entry with their IMO number in place, or were merged into the
+   * existing entry of that MMSI, instead of being replaced.
+   */
+  readonly convertedImoOnly: number;
+  /** Documents written to the entry they came from although its MMSI or IMO number was changed by hand. */
+  readonly editedIdentity: number;
   /** Documents refused, with the reason (first 20). */
   readonly rejected: number;
   readonly rejections: readonly {
@@ -36,6 +45,13 @@ export interface RegistryImportReport {
  * entry with an MMSI has that IMO number (in the same import or already
  * stored), and are replaced once such an entry arrives. Invalid documents
  * are skipped and reported. Idempotent.
+ *
+ * Hand edits survive (`PATCH /registry/entries/:id`): the fields an entry
+ * lists in `edited_fields` keep their value, the photo is never touched, an
+ * edited or photographed IMO-only entry takes the MMSI of an arriving entry
+ * in place (or is merged into it) instead of being replaced, and a document
+ * whose entry had its MMSI or IMO number changed by hand is written to that
+ * entry, recognized by its source document.
  */
 export async function importLegacyRegistry(
   db: FleetDb,
@@ -58,6 +74,21 @@ export async function importLegacyRegistry(
       byImo.set(particulars.imo, { ...particulars, imo: particulars.imo });
     }
   });
+  // Documents of entries whose MMSI or IMO number was edited by hand.
+  const targets = editedIdentityTargets(await repository.identityEdited(db));
+  const redirected: { id: string; particulars: RegistryParticulars }[] = [];
+  for (const [mmsi, particulars] of byMmsi) {
+    const id = targets.get(`mmsi:${mmsi}`);
+    if (id === undefined) continue;
+    redirected.push({ id, particulars });
+    byMmsi.delete(mmsi);
+  }
+  for (const [imo, particulars] of byImo) {
+    const id = targets.get(`imo:${imo}`);
+    if (id === undefined) continue;
+    redirected.push({ id, particulars });
+    byImo.delete(imo);
+  }
   // An IMO number with an MMSI in this import belongs to that entry.
   const mmsiEntries = [...byMmsi.values()];
   let skippedKnownImo = 0;
@@ -69,6 +100,14 @@ export async function importLegacyRegistry(
   let updated = 0;
   let imoOnly = 0;
   let replacedImoOnly = 0;
+  let convertedImoOnly = 0;
+  let editedIdentity = 0;
+  for (const { id, particulars } of redirected) {
+    if (await repository.updateImported(db, id, particulars)) {
+      updated += 1;
+      editedIdentity += 1;
+    }
+  }
   for (let start = 0; start < mmsiEntries.length; start += IMPORT_BATCH_SIZE) {
     const result = await repository.upsertMany(
       db,
@@ -77,6 +116,7 @@ export async function importLegacyRegistry(
     inserted += result.inserted;
     updated += result.updated;
     replacedImoOnly += result.replacedImoOnly;
+    convertedImoOnly += result.convertedImoOnly;
   }
   for (let start = 0; start < imoEntries.length; start += IMPORT_BATCH_SIZE) {
     const result = await repository.upsertImoOnly(
@@ -95,6 +135,8 @@ export async function importLegacyRegistry(
     imoOnly,
     replacedImoOnly,
     skippedKnownImo,
+    convertedImoOnly,
+    editedIdentity,
     rejected: rejections.length,
     rejections: rejections.slice(0, 20),
   };

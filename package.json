@@ -1,6 +1,6 @@
 {
   "name": "ais-its-fleet-service",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "description": "Vessel master data and reference data (vessel types, fuels, engines, fuel formulas, ports, registry); publishes VesselSnapshotV1 to the FLEET stream",
   "displayName": "AIS ITS Fleet Service",

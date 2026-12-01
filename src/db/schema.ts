@@ -447,6 +447,16 @@ export const registryParticulars = serviceSchema.table(
     class: pg.text('class'),
     classCode: pg.text('class_code'),
     raw: pg.jsonb('raw').$type<Record<string, unknown>>().notNull().default({}),
+    // Manual edits and the photo (migration 0005): fields named in
+    // edited_fields keep their value across imports.
+    photoKey: pg.text('photo_key'),
+    editedFields: pg
+      .text('edited_fields')
+      .array()
+      .notNull()
+      .default(sql`'{}'`),
+    editedAt: pg.timestamp('edited_at', { withTimezone: true }),
+    editedBy: pg.uuid('edited_by'),
     ...timestamps,
   },
   (table) => [
@@ -501,6 +511,16 @@ export const registryParticulars = serviceSchema.table(
       'class_code',
       sql`char_length(class_code) <= 64`,
     ),
+    columnCheck(
+      'registry_particulars',
+      'photo_key',
+      sql`char_length(photo_key) <= 512`,
+    ),
+    columnCheck(
+      'registry_particulars',
+      'edited_fields',
+      sql`cardinality(edited_fields) <= 32`,
+    ),
     // Search without pg_trgm: exact and prefix matches of IMO numbers and names.
     pg
       .index('registry_particulars_imo_idx')
@@ -508,6 +528,13 @@ export const registryParticulars = serviceSchema.table(
     pg
       .index('registry_particulars_name_idx')
       .using('btree', sql`lower(${table.name}) text_pattern_ops`),
+    // Filters of GET /registry (migration 0005).
+    pg
+      .index('registry_particulars_type_name_idx')
+      .using('btree', sql`lower(${table.typeName})`),
+    pg
+      .index('registry_particulars_flag_name_idx')
+      .using('btree', sql`lower(${table.flagName})`),
   ],
 );
 
