@@ -3,7 +3,12 @@ import { isValidMmsi } from '@darmawanweb/ais-its-contracts/domain';
 /** Registry particulars of a ship (legacy `SecondaryShip`, spec §13.3). */
 export interface RegistryParticulars {
   readonly imo: string | null;
-  readonly mmsi: number;
+  /**
+   * MMSI, or `null` for a ship known only by its IMO number (older ships and
+   * registry sources without radio identities). Such an entry is replaced by
+   * the entry of an MMSI as soon as one with the same IMO number arrives.
+   */
+  readonly mmsi: number | null;
   readonly name: string;
   /** Year built. */
   readonly built: number | null;
@@ -182,27 +187,54 @@ function year(document: LegacySecondaryShip, field: string): number | null {
 }
 
 /**
+ * Whether a 7-digit IMO ship identification number has a valid check digit:
+ * the first six digits weighted 7…2, summed, modulo 10 equal the seventh.
+ */
+export function isValidImo(imo: string): boolean {
+  if (!/^\d{7}$/.test(imo)) return false;
+  let sum = 0;
+  for (let index = 0; index < 6; index += 1) {
+    sum += Number(imo[index]) * (7 - index);
+  }
+  return sum % 10 === Number(imo[6]);
+}
+
+/**
  * Maps a legacy `SecondaryShip` document (upper-case string fields `IMO`,
  * `MMSI`, `NAME`, `BUILT`, `FLAG`, `FLAGNAME`, `TYPE`, `TYPENAME`, `GT`,
  * `DWT`, `LOA`, `BEAM`, `DRAUGHT`, `CLASS`, `CLASSCODE`) to registry
  * particulars. Numbers are parsed leniently (blank or unparsable → `null`);
- * a document without a 9-digit MMSI or a name is refused. The document is
- * kept as `raw`.
+ * a document without a name is refused, as is one with neither a 9-digit
+ * MMSI nor a valid IMO number (check digit). A document without an MMSI
+ * (blank or `"0"`) but with a valid IMO number becomes an IMO-only entry
+ * (`mmsi: null`). The document is kept as `raw`.
  */
 export function mapLegacySecondaryShip(
   document: LegacySecondaryShip,
 ): LegacyRegistryMapping {
   const mmsiText = text(document, 'MMSI');
-  const mmsi = mmsiText === null ? Number.NaN : Number(mmsiText);
-  if (!isValidMmsi(mmsi)) {
-    return { ok: false, reason: `invalid MMSI ${JSON.stringify(mmsiText)}` };
+  const imo = text(document, 'IMO')?.replace(/^IMO\s*/i, '') ?? null;
+  const parsedMmsi = mmsiText === null ? Number.NaN : Number(mmsiText);
+  let mmsi: number | null = parsedMmsi;
+  if (!isValidMmsi(parsedMmsi)) {
+    // No radio identity ("0", blank): keep the ship by its IMO number.
+    const noMmsi = mmsiText === null || parsedMmsi === 0;
+    if (!noMmsi || imo === null || !isValidImo(imo)) {
+      return {
+        ok: false,
+        reason: noMmsi
+          ? `no MMSI and invalid IMO ${JSON.stringify(imo)}`
+          : `invalid MMSI ${JSON.stringify(mmsiText)}`,
+      };
+    }
+    mmsi = null;
   }
   const name = text(document, 'NAME');
   if (name === null) return { ok: false, reason: 'missing NAME' };
   return {
     ok: true,
     particulars: {
-      imo: text(document, 'IMO')?.replace(/^IMO\s*/i, '') ?? null,
+      imo,
       mmsi,
       name: name.slice(0, 200),
       built: year(document, 'BUILT'),

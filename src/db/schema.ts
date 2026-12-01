@@ -431,7 +431,8 @@ export const registryParticulars = serviceSchema.table(
   {
     id: pg.uuid('id').primaryKey(),
     imo: pg.text('imo'),
-    mmsi: pg.integer('mmsi').notNull(),
+    // NULL: known only by its IMO number (migration 0004).
+    mmsi: pg.integer('mmsi'),
     name: pg.text('name').notNull(),
     built: pg.integer('built'),
     flag: pg.text('flag'),
@@ -450,6 +451,15 @@ export const registryParticulars = serviceSchema.table(
   },
   (table) => [
     pg.unique('registry_particulars_mmsi_key').on(table.mmsi),
+    // IMO-only entries (no MMSI) are unique by IMO number.
+    pg
+      .uniqueIndex('registry_particulars_imo_only_key')
+      .on(table.imo)
+      .where(sql`mmsi IS NULL`),
+    pg.check(
+      'registry_particulars_identity_check',
+      sql`mmsi IS NOT NULL OR imo IS NOT NULL`,
+    ),
     columnCheck('registry_particulars', 'imo', sql`char_length(imo) <= 16`),
     columnCheck(
       'registry_particulars',

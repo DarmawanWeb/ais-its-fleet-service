@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  isValidImo,
   mapLegacySecondaryShip,
   parseRegistryKey,
   planRegistrySearch,
@@ -173,5 +174,45 @@ describe('mapLegacySecondaryShip', () => {
       ok: true,
       particulars: { imo: '123456', gt: null, built: null },
     });
+  });
+
+  it('keeps a ship without an MMSI by its valid IMO number', () => {
+    for (const MMSI of ['0', '', undefined]) {
+      const result = mapLegacySecondaryShip({
+        MMSI,
+        IMO: '9063897',
+        NAME: 'PIZ AMALIA',
+        TYPENAME: 'Inland Tanker',
+      });
+      expect(result).toMatchObject({
+        ok: true,
+        particulars: { mmsi: null, imo: '9063897', name: 'PIZ AMALIA' },
+      });
+    }
+  });
+
+  it('refuses a ship without an MMSI whose IMO number is missing or invalid', () => {
+    expect(mapLegacySecondaryShip({ MMSI: '0', NAME: 'X' })).toEqual({
+      ok: false,
+      reason: 'no MMSI and invalid IMO null',
+    });
+    expect(
+      mapLegacySecondaryShip({ MMSI: '0', IMO: '9063898', NAME: 'X' }),
+    ).toEqual({ ok: false, reason: 'no MMSI and invalid IMO "9063898"' });
+    // A malformed MMSI is an error of the source, not a missing identity.
+    expect(
+      mapLegacySecondaryShip({ MMSI: '12345', IMO: '9063897', NAME: 'X' }),
+    ).toEqual({ ok: false, reason: 'invalid MMSI "12345"' });
+  });
+});
+
+describe('isValidImo', () => {
+  it('checks the check digit of 7-digit IMO numbers', () => {
+    expect(isValidImo('9063897')).toBe(true);
+    expect(isValidImo('9017628')).toBe(true);
+    expect(isValidImo('9074729')).toBe(true);
+    expect(isValidImo('9063898')).toBe(false);
+    expect(isValidImo('123456')).toBe(false);
+    expect(isValidImo('IMO9063897')).toBe(false);
   });
 });

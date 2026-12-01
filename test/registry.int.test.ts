@@ -24,7 +24,7 @@ import {
 interface Particulars {
   id: string;
   imo: string | null;
-  mmsi: number;
+  mmsi: number | null;
   name: string;
   built: number | null;
   gt: number | null;
@@ -163,7 +163,7 @@ describe('registry particulars (legacy SecondaryShip)', () => {
   });
 
   it('searches names (prefix and substring), IMO and MMSI prefixes', async () => {
-    const search = async (q: string): Promise<number[]> =>
+    const search = async (q: string): Promise<(number | null)[]> =>
       bodyOf<{ data: Particulars[] }>(
         await service.request(
           viewer,
@@ -365,5 +365,75 @@ describe('registry particulars (legacy SecondaryShip)', () => {
       200,
     );
     expect(byImo.data[0]).toMatchObject({ imo: '5012345', mmsi: 900_012_345 });
+  });
+
+  it('keeps ships without an MMSI by IMO number until an MMSI arrives', async () => {
+    /** A random IMO number with a valid check digit. */
+    const validImo = (): string => {
+      const digits = uniqueImo().slice(0, 6);
+      let sum = 0;
+      for (let index = 0; index < 6; index += 1) {
+        sum += Number(digits[index]) * (7 - index);
+      }
+      return `${digits}${String(sum % 10)}`;
+    };
+    const imoOnly = validImo();
+    const known = validImo();
+    const importDocs = (docs: Record<string, string>[]) =>
+      inTransaction(pool, (transaction) =>
+        importLegacyRegistry(transaction.db, new RegistryRepository(), docs),
+      );
+
+    const first = await importDocs([
+      { IMO: imoOnly, MMSI: '0', NAME: `OLD ${marker} TUG`, BUILT: '1975' },
+      // Same IMO number with and without an MMSI: the MMSI entry wins.
+      { IMO: known, MMSI: '0', NAME: `KNOWN ${marker} A` },
+      { IMO: known, MMSI: String(uniqueMmsi()), NAME: `KNOWN ${marker} B` },
+    ]);
+    expect(first).toMatchObject({
+      inserted: 2,
+      imoOnly: 1,
+      skippedKnownImo: 1,
+      rejected: 0,
+    });
+    expect(
+      (await importDocs([{ IMO: known, MMSI: '', NAME: `KNOWN ${marker} C` }]))
+        .skippedKnownImo,
+    ).toBe(1);
+
+    const stored = bodyOf<Particulars>(
+      await service.request(viewer, 'GET', `/api/v2/registry/${imoOnly}`),
+      200,
+    );
+    expect(stored).toMatchObject({ imo: imoOnly, mmsi: null, built: 1975 });
+    const found = bodyOf<{ data: Particulars[] }>(
+      await service.request(
+        viewer,
+        'GET',
+        `/api/v2/registry/search?q=${imoOnly}`,
+      ),
+      200,
+    );
+    expect(found.data.map((row) => row.imo)).toContain(imoOnly);
+
+    // Idempotent: the IMO-only entry is updated in place.
+    expect(
+      await importDocs([
+        { IMO: imoOnly, MMSI: '0', NAME: `OLD ${marker} TUG` },
+      ]),
+    ).toMatchObject({ inserted: 0, updated: 1, imoOnly: 1 });
+
+    // Once its MMSI is known, the entry with the MMSI replaces the IMO-only one.
+    const mmsi = uniqueMmsi();
+    expect(
+      await importDocs([
+        { IMO: imoOnly, MMSI: String(mmsi), NAME: `OLD ${marker} TUG` },
+      ]),
+    ).toMatchObject({ inserted: 1, replacedImoOnly: 1 });
+    const { rows } = await pool.query<{ mmsi: number | null }>(
+      'SELECT mmsi FROM fleet.registry_particulars WHERE imo = $1',
+      [imoOnly],
+    );
+    expect(rows).toEqual([{ mmsi }]);
   });
 });

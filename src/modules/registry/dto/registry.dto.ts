@@ -43,8 +43,14 @@ export class RegistryParticularsDto {
   @ApiProperty({ type: String, nullable: true, example: '9037941' })
   readonly imo: string | null;
 
-  @ApiProperty({ example: 525005223 })
-  readonly mmsi: number;
+  @ApiProperty({
+    type: Number,
+    nullable: true,
+    example: 525005223,
+    description:
+      'MMSI; `null` for a ship known only by its IMO number (no radio identity in the source)',
+  })
+  readonly mmsi: number | null;
 
   @ApiProperty({ example: 'DHARMA FERRY VIII' })
   readonly name: string;

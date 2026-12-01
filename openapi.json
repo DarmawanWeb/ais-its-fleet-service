@@ -4239,7 +4239,9 @@
           },
           "mmsi": {
             "type": "number",
-            "example": 525005223
+            "nullable": true,
+            "example": 525005223,
+            "description": "MMSI; `null` for a ship known only by its IMO number (no radio identity in the source)"
           },
           "name": {
             "type": "string",

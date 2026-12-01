@@ -1,6 +1,15 @@
 import { newId } from '@darmawanweb/ais-its-contracts/domain';
 import { Injectable } from '@nestjs/common';
-import { desc, eq, inArray, type SQL, sql } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  type SQL,
+  sql,
+} from 'drizzle-orm';
 
 import type { FleetDb } from '../../db/database.js';
 import { registryParticulars } from '../../db/schema.js';
@@ -138,16 +147,40 @@ export class RegistryRepository {
     return row;
   }
 
+  /** The columns an upsert replaces (everything but the identity and `created_at`). */
+  private static readonly REPLACED = {
+    imo: sql`excluded.imo`,
+    name: sql`excluded.name`,
+    built: sql`excluded.built`,
+    flag: sql`excluded.flag`,
+    flagName: sql`excluded.flag_name`,
+    type: sql`excluded.type`,
+    typeName: sql`excluded.type_name`,
+    gt: sql`excluded.gt`,
+    dwt: sql`excluded.dwt`,
+    loa: sql`excluded.loa`,
+    beam: sql`excluded.beam`,
+    draught: sql`excluded.draught`,
+    class: sql`excluded.class`,
+    classCode: sql`excluded.class_code`,
+    raw: sql`excluded.raw`,
+    updatedAt: sql`now()`,
+  };
+
   /**
-   * Inserts or replaces entries by MMSI (the legacy unique key).
+   * Inserts or replaces entries with an MMSI (the legacy unique key) and
+   * deletes the IMO-only entries their IMO numbers replace.
    *
-   * @returns how many rows were inserted and how many updated
+   * @returns how many rows were inserted and updated, and how many IMO-only
+   *   entries were replaced
    */
   async upsertMany(
     db: FleetDb,
-    entries: readonly RegistryParticulars[],
-  ): Promise<{ inserted: number; updated: number }> {
-    if (entries.length === 0) return { inserted: 0, updated: 0 };
+    entries: readonly (RegistryParticulars & { readonly mmsi: number })[],
+  ): Promise<{ inserted: number; updated: number; replacedImoOnly: number }> {
+    if (entries.length === 0) {
+      return { inserted: 0, updated: 0, replacedImoOnly: 0 };
+    }
     const rows = await db
       .insert(registryParticulars)
       .values(
@@ -159,27 +192,84 @@ export class RegistryRepository {
       )
       .onConflictDoUpdate({
         target: registryParticulars.mmsi,
-        set: {
-          imo: sql`excluded.imo`,
-          name: sql`excluded.name`,
-          built: sql`excluded.built`,
-          flag: sql`excluded.flag`,
-          flagName: sql`excluded.flag_name`,
-          type: sql`excluded.type`,
-          typeName: sql`excluded.type_name`,
-          gt: sql`excluded.gt`,
-          dwt: sql`excluded.dwt`,
-          loa: sql`excluded.loa`,
-          beam: sql`excluded.beam`,
-          draught: sql`excluded.draught`,
-          class: sql`excluded.class`,
-          classCode: sql`excluded.class_code`,
-          raw: sql`excluded.raw`,
-          updatedAt: sql`now()`,
-        },
+        set: RegistryRepository.REPLACED,
       })
       .returning({ inserted: sql<boolean>`(xmax = 0)` });
     const inserted = rows.filter((row) => row.inserted).length;
-    return { inserted, updated: rows.length - inserted };
+    const imos = [
+      ...new Set(
+        entries.flatMap((entry) => (entry.imo === null ? [] : [entry.imo])),
+      ),
+    ];
+    const replaced =
+      imos.length === 0
+        ? []
+        : await db
+            .delete(registryParticulars)
+            .where(
+              and(
+                isNull(registryParticulars.mmsi),
+                inArray(registryParticulars.imo, imos),
+              ),
+            )
+            .returning({ id: registryParticulars.id });
+    return {
+      inserted,
+      updated: rows.length - inserted,
+      replacedImoOnly: replaced.length,
+    };
+  }
+
+  /**
+   * Inserts or replaces IMO-only entries (no MMSI) by IMO number. An entry
+   * whose IMO number already belongs to an entry with an MMSI is skipped:
+   * the entry with the radio identity wins.
+   *
+   * @returns how many rows were inserted and updated, and how many skipped
+   */
+  async upsertImoOnly(
+    db: FleetDb,
+    entries: readonly (RegistryParticulars & { readonly imo: string })[],
+  ): Promise<{ inserted: number; updated: number; skipped: number }> {
+    if (entries.length === 0) return { inserted: 0, updated: 0, skipped: 0 };
+    const known = await db
+      .select({ imo: registryParticulars.imo })
+      .from(registryParticulars)
+      .where(
+        and(
+          isNotNull(registryParticulars.mmsi),
+          inArray(
+            registryParticulars.imo,
+            entries.map((entry) => entry.imo),
+          ),
+        ),
+      );
+    const knownImos = new Set(known.map((row) => row.imo));
+    const fresh = entries.filter((entry) => !knownImos.has(entry.imo));
+    if (fresh.length === 0) {
+      return { inserted: 0, updated: 0, skipped: entries.length };
+    }
+    const rows = await db
+      .insert(registryParticulars)
+      .values(
+        fresh.map((entry) => ({
+          ...entry,
+          mmsi: null,
+          id: newId(),
+          raw: { ...entry.raw },
+        })),
+      )
+      .onConflictDoUpdate({
+        target: registryParticulars.imo,
+        targetWhere: sql`mmsi IS NULL`,
+        set: RegistryRepository.REPLACED,
+      })
+      .returning({ inserted: sql<boolean>`(xmax = 0)` });
+    const inserted = rows.filter((row) => row.inserted).length;
+    return {
+      inserted,
+      updated: rows.length - inserted,
+      skipped: entries.length - fresh.length,
+    };
   }
 }
